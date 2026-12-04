@@ -143,6 +143,7 @@ flowchart TD
 
 ### Sync and migration flow
 
+- `GitOps.init()` passes the launcher’s `MNEMONIC_GIT_ENV_ALLOWLIST` to `simple-git` as a list of variable names. An empty list uses the default environment filtering.
 - `GitOps.sync()` performs `fetch -> count unpushed commits -> pull --rebase -> diff note changes -> push` and returns note ids that need re-embedding.
 - The MCP `sync` tool always runs embedding backfill after git handling, even when no remote exists, and `force=true` rebuilds all embeddings.
 - `Migrator` applies schema-aware note migrations across loaded vaults and updates each vault's `config.json` schema version only after successful non-dry-run execution for that vault.

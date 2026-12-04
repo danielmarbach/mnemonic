@@ -76,7 +76,12 @@ export class GitOps {
   async init(): Promise<void> {
     // Defer simpleGit construction until here — the vault directory is
     // created by Storage.init() before GitOps.init() is called.
-    this.git = simpleGit(this.gitRoot);
+    const allowEnvironment =
+      process.env["MNEMONIC_GIT_ENV_ALLOWLIST"]
+        ?.split(",")
+        .map((name) => name.trim())
+        .filter(Boolean) ?? [];
+    this.git = simpleGit({ baseDir: this.gitRoot, allowEnvironment });
     if (!this.enabled) return;
     const isRepo = await this.git.checkIsRepo().catch(() => false);
     if (!isRepo) {
