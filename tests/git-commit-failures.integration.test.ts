@@ -53,7 +53,10 @@ describe("vault commit failures", () => {
       const git = persistence?.["git"] as Record<string, unknown>;
       expect(git?.["commit"]).toBe("failed");
       expect(git?.["commitOperation"]).toBe("commit");
-      expect(String(git?.["commitError"])).toContain("without creating a commit");
+      // The error text is platform-dependent: on Windows git also writes CRLF
+      // warnings to stderr, so simple-git raises with those instead of the
+      // empty-hash message (covered by the unit test). Either way it's a failure.
+      expect(String(git?.["commitError"] ?? "")).not.toBe("");
       expect(persistence?.["durability"]).toBe("local-only");
       expect(response.text).toContain("Recovery: manual exact git recovery allowed");
       expect(await headCommitCount(vaultDir)).toBe(0);
