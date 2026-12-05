@@ -289,6 +289,8 @@ For local development against this repository's source tree, use `npm run mcp:lo
 
 Empty values count as unset, so a client that templates `OLLAMA_URL=""` gets the default instead of a startup error.
 
+Vault commits honor Git's identity variables (`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_AUTHOR_DATE` and the `GIT_COMMITTER_*` equivalents), so a launcher can set the commit identity per run. Other `GIT_*` variables, such as `GIT_DIR`, are not passed to vault Git commands.
+
 The server also sends MCP `instructions` in its initialize response: a short usage protocol (always pass `cwd`, `recall` before `remember`, `get` for full content, `relate` after `remember`). Most clients add it to the model's context automatically, so agents follow the basic workflow without extra setup.
 
 Provider configuration is read from the process environment at startup. Only non-secret compatibility metadata is stored in local gitignored embedding JSON files: provider, model, dimensions, metric, optional input mode, and compatibility key.
