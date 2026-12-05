@@ -9,11 +9,13 @@ tags:
   - release
 lifecycle: permanent
 createdAt: '2026-03-14T23:34:02.745Z'
-updatedAt: '2026-05-09T21:10:52.765Z'
+updatedAt: '2026-12-05T16:59:51.841Z'
 project: github-com-danielmarbach-mnemonic
 projectName: mnemonic
 relatedTo:
   - id: mnemonic-key-design-decisions-3f2a6273
+    type: related-to
+  - id: project-memory-policy-fields-are-independent-effective-value-73a6ec1c
     type: related-to
 memoryVersion: 1
 ---
