@@ -159,12 +159,19 @@ function formatManualRecoveryCommands(
     messageArgs.push(`-m ${shellQuote(attempted.body)}`);
   }
 
-  return [
+  const lines = [
     "",
     "Commands (POSIX shell; commit only these files, leave other staged changes alone):",
-    `${git} add -- ${paths}`,
-    `${git} commit ${messageArgs.join(" ")} -- ${paths}`,
   ];
+  // Stage only when `git add` itself failed: new notes are then still untracked
+  // and `git commit -- <path>` would reject them. After a commit failure the
+  // files are already staged, and re-adding an already-staged deletion fails
+  // with "pathspec did not match any files".
+  if (attempted.operation === "add") {
+    lines.push(`${git} add -- ${paths}`);
+  }
+  lines.push(`${git} commit ${messageArgs.join(" ")} -- ${paths}`);
+  return lines;
 }
 
 export function formatRetrySummary(retry?: MutationRetryContract): string | undefined {
