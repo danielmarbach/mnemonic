@@ -20,6 +20,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts
 
 COPY --from=builder /app/build ./build
+COPY skills ./skills
 
 ENV VAULT_PATH=/vault
 ENV OLLAMA_URL=http://host-gateway:11434

@@ -36,7 +36,7 @@
 
 ### MCP-first operations
 
-- `src/index.ts` dispatches CLI commands, builds the MCP server on `@modelcontextprotocol/server` v2 (MCP 2026-07-28 spec), and registers tools and prompts. Each tool lives in its own module under `src/tools/`.
+- `src/index.ts` dispatches CLI commands, builds the MCP server on `@modelcontextprotocol/server` v2 (MCP 2026-07-28 spec), and registers tools, prompts and the bundled skills (`src/skills.ts`, served over the MCP Skills extension). Each tool lives in its own module under `src/tools/`.
 - The server entry point uses `serveStdio()` from `@modelcontextprotocol/server/stdio` which auto-negotiates protocol era with clients.
 - Most user-visible behavior is exposed through tools like `remember`, `recall`, `update`, `forget`, `sync`, `consolidate`, and migration commands.
 - `MNEMONIC_TOOLSET=core` registers only the nine everyday tools (`src/toolset.ts`). The server `instructions` sent at initialize adapt to the active toolset (`src/server-instructions.ts`).

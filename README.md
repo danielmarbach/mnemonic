@@ -97,9 +97,11 @@ npm install @danielmarbach/mnemonic-mcp
 npm install @danielmarbach/mnemonic-mcp@1.0.0
 ```
 
-### Install bundled skills (Claude/OpenCode)
+### Bundled skills
 
-The npm package now includes `skills/**` plus a helper binary to install them into local skill directories.
+The npm package includes `skills/**`. The server publishes them over the MCP Skills extension (`io.modelcontextprotocol/skills`), so clients that support it can list and read `mnemonic-rpi-workflow` straight from the running server (`skills/list`, `skill://mnemonic-rpi-workflow/SKILL.md`). Served skills always match the installed mnemonic version, so there is nothing to refresh after an upgrade.
+
+For clients that only load skills from a local directory, install them with the helper binary:
 
 ```bash
 # If mnemonic is installed in this project:
@@ -129,7 +131,7 @@ If you prefer automatic propagation without copy refreshes, use symlink mode:
 npx mnemonic-install-skills --target all --mode symlink --update
 ```
 
-After install, load and use the skill by name:
+Whether served or installed, load and use the skill by name:
 
 - Skill name: `mnemonic-rpi-workflow`
 - Prompt counterpart: `mnemonic-rpi-workflow`
