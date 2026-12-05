@@ -64,6 +64,8 @@ export interface MutationRetryContract {
     body?: string;
     files: string[];
     cwd?: string;
+    /** Absolute path of the vault's git checkout. `files` are relative to it. */
+    gitRoot?: string;
     vault: string;
     error: string;
     /** Which operation failed. "add" = files never staged. */
@@ -910,6 +912,7 @@ export const PersistenceStatusSchema = z.object({
         body: z.string().optional(),
         files: z.array(z.string()),
         cwd: z.string().optional(),
+        gitRoot: z.string().optional(),
         vault: _VaultLabel,
         error: z.string(),
         operation: z.enum(["add", "commit"]).optional(),

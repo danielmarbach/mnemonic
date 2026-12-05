@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, readdir, stat, readFile } from "fs/promises";
+import { mkdtemp, readdir, rm, stat, readFile } from "fs/promises";
 import os from "os";
 import path from "path";
 
@@ -161,6 +161,8 @@ describe("memory-lifecycle", () => {
       expect(response.text).toContain("Use only the exact values below.");
       expect(response.text).toContain("Commit subject:");
       expect(response.text).toContain("remember: Retry contract remember test");
+      // git add failed, so the note is untracked and the commands must stage it first.
+      expect(response.text).toMatch(/^git -C '.+' add -- 'notes\/.+\.md'$/m);
       expect(response.text).toContain("Git failure:");
       expect(response.text).not.toContain("Retry: safe");
 
@@ -180,6 +182,177 @@ describe("memory-lifecycle", () => {
       await embeddingServer.close();
     }
   }, 15000);
+
+  // The replay tests run the printed POSIX-shell commands, so they need `sh`.
+  const posixIt = it.skipIf(process.platform === "win32");
+
+  async function prepareVaultWithStagedUnrelatedEdit(vaultDir: string): Promise<string> {
+    await initTestVaultRepo(vaultDir);
+    await writeFile(path.join(vaultDir, "README.md"), "initial\n", "utf-8");
+    await execFileAsync("git", ["add", "README.md"], { cwd: vaultDir });
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: vaultDir });
+
+    // Unrelated staged work that must not be swept into the memory commit.
+    await writeFile(path.join(vaultDir, "README.md"), "initial\nunrelated edit\n", "utf-8");
+    await execFileAsync("git", ["add", "README.md"], { cwd: vaultDir });
+    return path.join(vaultDir, ".git", "hooks", "pre-commit");
+  }
+
+  async function installRejectingHook(hookPath: string): Promise<void> {
+    await writeFile(hookPath, "#!/bin/sh\necho 'pre-commit rejected' >&2\nexit 1\n", {
+      encoding: "utf-8",
+      mode: 0o755,
+    });
+  }
+
+  /** The printed commands: everything between the header and the "Git failure:" block. */
+  function extractRecoveryCommands(text: string): string {
+    const lines = text.split("\n");
+    const header = lines.findIndex((line) => line.startsWith("Commands (POSIX shell"));
+    expect(header).toBeGreaterThan(-1);
+    const failure = lines.lastIndexOf("Git failure:");
+    expect(lines[failure - 1]).toBe("");
+    return lines.slice(header + 1, failure - 1).join("\n");
+  }
+
+  async function expectOnlyCommitted(
+    vaultDir: string,
+    expected: string,
+    attempted: Record<string, unknown>,
+  ): Promise<void> {
+    const { stdout: committed } = await execFileAsync(
+      "git",
+      ["show", "--name-status", "--format=", "HEAD"],
+      { cwd: vaultDir },
+    );
+    expect(committed.trim().split("\n")).toEqual([expected]);
+
+    const { stdout: message } = await execFileAsync("git", ["log", "-1", "--format=%B"], {
+      cwd: vaultDir,
+    });
+    const expectedMessage = [attempted["subject"], attempted["body"]].filter(Boolean).join("\n\n");
+    expect(message.trim()).toBe(expectedMessage.trim());
+
+    const { stdout: stillStaged } = await execFileAsync(
+      "git",
+      ["diff", "--cached", "--name-only"],
+      { cwd: vaultDir },
+    );
+    // README.md must stay staged. (config.json may also be staged: the hook
+    // can block mnemonic's startup config commit too.)
+    expect(stillStaged.trim().split("\n")).toContain("README.md");
+  }
+
+  posixIt(
+    "manual recovery commands commit only the attempted files and leave unrelated staged work staged",
+    async () => {
+      const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+      tempDirs.push(vaultDir);
+      const embeddingServer = await startFakeEmbeddingServer();
+
+      try {
+        const hookPath = await prepareVaultWithStagedUnrelatedEdit(vaultDir);
+        await installRejectingHook(hookPath);
+
+        const response = await callLocalMcpResponse(
+          vaultDir,
+          "remember",
+          {
+            title: 'Scoped recovery it\'s "quoted" $HOME',
+            content: "Commit must stay scoped to this note.",
+            tags: ["integration", "retry"],
+            scope: "global",
+            summary: "Recovery commands must not sweep unrelated staged files",
+          },
+          { ollamaUrl: embeddingServer.url, disableGit: false },
+        );
+
+        const noteId = extractRememberedId(response.text);
+        const noteRelPath = `notes/${noteId}.md`;
+        const persistence = response.structuredContent?.["persistence"] as Record<string, unknown>;
+        const git = persistence?.["git"] as Record<string, unknown>;
+        expect(git?.["commit"]).toBe("failed");
+        expect(git?.["commitOperation"]).toBe("commit");
+
+        const retry = persistence?.["retry"] as Record<string, unknown>;
+        const attempted = retry?.["attemptedCommit"] as Record<string, unknown>;
+        expect(attempted?.["gitRoot"]).toBe(path.resolve(vaultDir));
+        expect(attempted?.["files"]).toEqual([noteRelPath]);
+
+        expect(response.text).toContain("Recovery: manual exact git recovery allowed");
+        const commands = extractRecoveryCommands(response.text);
+        // The note is already staged after a commit failure, so no add step.
+        expect(commands).toMatch(/^git -C '.+' commit -m '.+' -m '[\s\S]+' -- '.+'$/);
+        expect(commands).not.toContain(" add -- ");
+
+        await rm(hookPath);
+        await execFileAsync("sh", ["-c", commands]);
+
+        await expectOnlyCommitted(vaultDir, `A\t${noteRelPath}`, attempted);
+      } finally {
+        await embeddingServer.close();
+      }
+    },
+    15000,
+  );
+
+  posixIt(
+    "manual recovery commands commit a staged deletion after a rejected forget commit",
+    async () => {
+      const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+      tempDirs.push(vaultDir);
+      const embeddingServer = await startFakeEmbeddingServer();
+
+      try {
+        const hookPath = path.join(vaultDir, ".git", "hooks", "pre-commit");
+        await initTestVaultRepo(vaultDir);
+        const remembered = await callLocalMcp(
+          vaultDir,
+          "remember",
+          {
+            title: "Forget recovery note",
+            content: "This note is forgotten while a hook rejects the commit.",
+            tags: ["integration", "retry"],
+            scope: "global",
+            summary: "Create note for forget recovery test",
+          },
+          { ollamaUrl: embeddingServer.url, disableGit: false },
+        );
+        const noteId = extractRememberedId(remembered);
+        const noteRelPath = `notes/${noteId}.md`;
+
+        await writeFile(path.join(vaultDir, "README.md"), "unrelated edit\n", "utf-8");
+        await execFileAsync("git", ["add", "README.md"], { cwd: vaultDir });
+        await installRejectingHook(hookPath);
+
+        const response = await callLocalMcpResponse(
+          vaultDir,
+          "forget",
+          { id: noteId },
+          { ollamaUrl: embeddingServer.url, disableGit: false },
+        );
+
+        const retry = response.structuredContent?.["retry"] as Record<string, unknown>;
+        const attempted = retry?.["attemptedCommit"] as Record<string, unknown>;
+        expect(attempted?.["operation"]).toBe("commit");
+        expect(attempted?.["files"]).toEqual([noteRelPath]);
+        expect(response.text).toContain("Recovery: manual exact git recovery allowed");
+
+        // The deletion is already staged; `git add -- <path>` would fail with
+        // "pathspec did not match any files", so only the commit is printed.
+        const commands = extractRecoveryCommands(response.text);
+        expect(commands).not.toContain(" add -- ");
+
+        await rm(hookPath);
+        await execFileAsync("sh", ["-e", "-c", commands]);
+
+        await expectOnlyCommitted(vaultDir, `D\t${noteRelPath}`, attempted);
+      } finally {
+        await embeddingServer.close();
+      }
+    },
+    15000,
+  );
 
   it("returns retry metadata when policy commit fails after config mutation", async () => {
     const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
@@ -263,6 +436,8 @@ describe("memory-lifecycle", () => {
       expect(response.text).toContain("Recovery: rerun same tool call serially");
       expect(response.text).toContain("Do not replay same-vault mutations in parallel.");
       expect(response.text).not.toContain("Recovery: manual exact git recovery allowed");
+      expect(response.text).not.toContain("Commands (POSIX shell");
+      expect(response.text).not.toContain("git -C ");
 
       const retry = response.structuredContent?.["retry"] as Record<string, unknown>;
       expect(retry?.["mutationApplied"]).toBe(true);

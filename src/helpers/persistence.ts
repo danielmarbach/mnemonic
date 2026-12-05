@@ -105,6 +105,7 @@ export function buildMutationRetryContract(args: {
       body: args.commitBody,
       files: args.files,
       cwd: args.cwd,
+      gitRoot: args.vault.git.root,
       vault: storageLabel(args.vault),
       error: args.commit.error ?? "Unknown git commit failure",
       operation: args.commit.operation,
@@ -127,6 +128,50 @@ export function buildMutationRetryContract(args: {
       rerunSameToolCallSerially: recoveryKind === "rerun-tool-call-serial",
     },
   };
+}
+
+/**
+ * Quote a value for a POSIX shell. Single quotes keep `$`, backticks, `"`,
+ * and newlines literal; embedded single quotes are closed, escaped, reopened.
+ */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Path-limited commands that replay the attempted commit. A plain `git commit`
+ * would also commit anything else already staged in the checkout, so the
+ * commit is restricted to the attempted files with a `--` pathspec, the same
+ * way GitOps scopes its own commits. Returns no lines when the checkout or
+ * files are unknown, because an unscoped command is exactly what to avoid.
+ */
+function formatManualRecoveryCommands(
+  attempted: MutationRetryContract["attemptedCommit"],
+): string[] {
+  if (!attempted.gitRoot || attempted.files.length === 0) {
+    return [];
+  }
+
+  const git = `git -C ${shellQuote(attempted.gitRoot)}`;
+  const paths = attempted.files.map(shellQuote).join(" ");
+  const messageArgs = [`-m ${shellQuote(attempted.subject)}`];
+  if (attempted.body) {
+    messageArgs.push(`-m ${shellQuote(attempted.body)}`);
+  }
+
+  const lines = [
+    "",
+    "Commands (POSIX shell; commit only these files, leave other staged changes alone):",
+  ];
+  // Stage only when `git add` itself failed: new notes are then still untracked
+  // and `git commit -- <path>` would reject them. After a commit failure the
+  // files are already staged, and re-adding an already-staged deletion fails
+  // with "pathspec did not match any files".
+  if (attempted.operation === "add") {
+    lines.push(`${git} add -- ${paths}`);
+  }
+  lines.push(`${git} commit ${messageArgs.join(" ")} -- ${paths}`);
+  return lines;
 }
 
 export function formatRetrySummary(retry?: MutationRetryContract): string | undefined {
@@ -167,6 +212,7 @@ export function formatRetrySummary(retry?: MutationRetryContract): string | unde
       for (const file of retry.attemptedCommit.files) {
         lines.push(`- ${file}`);
       }
+      lines.push(...formatManualRecoveryCommands(retry.attemptedCommit));
       lines.push("");
       lines.push("Git failure:");
       lines.push(`${opLabel}: ${error}`);
