@@ -285,12 +285,11 @@ For local development against this repository's source tree, use `npm run mcp:lo
 | `GEMINI_BASE_URL`  | `https://generativelanguage.googleapis.com` | Native Gemini API base URL                                                                                                                                                     |
 | `GEMINI_API_KEY`   | unset                                       | Required for `EMBED_PROVIDER=gemini`; never persisted by mnemonic                                                                                                              |
 | `DISABLE_GIT`      | `false`                                     | Set `true` to skip all git ops                                                                                                                                                 |
-| `MNEMONIC_GIT_ENV_ALLOWLIST` | unset | Comma-separated names of environment variables to pass to vault Git commands when `simple-git` would normally filter them. |
 | `MNEMONIC_TOOLSET` | `full`                                      | `core` registers only the nine everyday tools (`recall`, `get`, `remember`, `update`, `relate`, `list`, `sync`, `project_memory_summary`, `consolidate`). That halves the tool definitions every session loads, which helps smaller models pick the right tool. Unknown values fall back to `full` |
 
 Empty values count as unset, so a client that templates `OLLAMA_URL=""` gets the default instead of a startup error.
 
-To set a per-run commit identity, set `MNEMONIC_GIT_ENV_ALLOWLIST=GIT_AUTHOR_NAME,GIT_AUTHOR_EMAIL,GIT_COMMITTER_NAME,GIT_COMMITTER_EMAIL` and supply values for those four variables in the same launcher environment. The list accepts spaces around names and ignores empty entries. When the list is empty or unset, vault Git commands use `simple-git`'s default environment filtering.
+Vault commits honor Git's identity variables (`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_AUTHOR_DATE` and the `GIT_COMMITTER_*` equivalents), so a launcher can set the commit identity per run. Other `GIT_*` variables, such as `GIT_DIR`, are not passed to vault Git commands.
 
 The server also sends MCP `instructions` in its initialize response: a short usage protocol (always pass `cwd`, `recall` before `remember`, `get` for full content, `relate` after `remember`). Most clients add it to the model's context automatically, so agents follow the basic workflow without extra setup.
 

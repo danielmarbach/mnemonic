@@ -7,6 +7,16 @@ import { GitLockRetriesExhaustedError } from "./domain-errors.js";
 
 const mutationLocks = new Map<string, Promise<void>>();
 
+// simple-git v4 strips inherited GIT_* variables; let launchers keep setting the commit identity.
+const GIT_IDENTITY_ENV = [
+  "GIT_AUTHOR_NAME",
+  "GIT_AUTHOR_EMAIL",
+  "GIT_AUTHOR_DATE",
+  "GIT_COMMITTER_NAME",
+  "GIT_COMMITTER_EMAIL",
+  "GIT_COMMITTER_DATE",
+];
+
 export class GitOperationError extends Error {
   constructor(operation: "add" | "commit" | "push", cause: unknown) {
     const detail = cause instanceof Error ? cause.message : String(cause);
@@ -76,12 +86,7 @@ export class GitOps {
   async init(): Promise<void> {
     // Defer simpleGit construction until here — the vault directory is
     // created by Storage.init() before GitOps.init() is called.
-    const allowEnvironment =
-      process.env["MNEMONIC_GIT_ENV_ALLOWLIST"]
-        ?.split(",")
-        .map((name) => name.trim())
-        .filter(Boolean) ?? [];
-    this.git = simpleGit({ baseDir: this.gitRoot, allowEnvironment });
+    this.git = simpleGit({ baseDir: this.gitRoot, allowEnvironment: GIT_IDENTITY_ENV });
     if (!this.enabled) return;
     const isRepo = await this.git.checkIsRepo().catch(() => false);
     if (!isRepo) {

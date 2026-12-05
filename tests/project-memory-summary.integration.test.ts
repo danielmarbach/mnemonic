@@ -611,7 +611,7 @@ describe("project-memory-summary", () => {
     } finally {
       await embeddingServer.close();
     }
-  }, 60000);
+  }, 20000);
 
   it("orientation primaryEntry is best anchor by score", async () => {
     const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));

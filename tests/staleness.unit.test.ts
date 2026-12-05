@@ -240,7 +240,7 @@ describe("VaultManager staleness detection", () => {
     vaultManager.setAttachmentConfigs("project-evolving", [updatedConfig]);
     const vaultsSecond = await vaultManager.loadAttachmentsForProject("project-evolving");
     expect(vaultsSecond[0]!.attachmentRef!.branchTipHash).toBe(updatedHash);
-  }, 20000);
+  });
 });
 
 describe("removeStaleEmbeddings", () => {
@@ -448,7 +448,7 @@ describe("VaultManager clearAttachmentCaches and reload", () => {
     expect(secondLoad[0]!.attachmentRef!.branchTipHash).toBe(initialHash);
 
     expect(secondLoad[0]).not.toBe(firstLoad[0]);
-  }, 20000);
+  });
 
   it("clearAttachmentCaches clears both vault and config caches", async () => {
     const vaultManager = new VaultManager(mainVaultPath);
@@ -474,5 +474,5 @@ describe("VaultManager clearAttachmentCaches and reload", () => {
     vaultManager.clearAttachmentCaches();
 
     expect(vaultManager.getAttachmentsForProject("project-clear")).toHaveLength(0);
-  }, 20000);
+  });
 });

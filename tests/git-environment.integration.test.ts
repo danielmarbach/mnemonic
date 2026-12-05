@@ -11,68 +11,54 @@ import {
 } from "./helpers/mcp.js";
 
 describe("vault Git environment", () => {
-  it.each([
-    {
-      mode: "default filtering",
-      allowlist: "",
-      expected: "Test User|test@example.com|Test User|test@example.com",
-    },
-    {
-      mode: "an explicit allowlist",
-      allowlist: "GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, , GIT_COMMITTER_NAME,GIT_COMMITTER_EMAIL",
-      expected: "CI Author|author@example.invalid|CI Committer|committer@example.invalid",
-    },
-  ])(
-    "commits a note with $mode",
-    async ({ allowlist, expected }) => {
-      const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-git-environment-"));
-      tempDirs.push(vaultDir);
-      await initTestVaultRepo(vaultDir);
-      const embeddingServer = await startFakeEmbeddingServer();
-      const unlistedAuthorDate = "2000-01-01T00:00:00+00:00";
+  it("commits with the launcher's Git identity and ignores other Git variables", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-git-environment-"));
+    const decoyDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-git-environment-decoy-"));
+    tempDirs.push(vaultDir, decoyDir);
+    await initTestVaultRepo(vaultDir);
+    await initTestVaultRepo(decoyDir);
+    const embeddingServer = await startFakeEmbeddingServer();
 
-      try {
-        const response = await callLocalMcpResponse(
-          vaultDir,
-          "remember",
-          {
-            title: "Git identity test",
-            content: "Verify the identity of a commit created by Mnemonic.",
-            tags: ["integration"],
-            scope: "global",
+    try {
+      const response = await callLocalMcpResponse(
+        vaultDir,
+        "remember",
+        {
+          title: "Git identity test",
+          content: "Verify the identity of a commit created by Mnemonic.",
+          tags: ["integration"],
+          scope: "global",
+        },
+        {
+          ollamaUrl: embeddingServer.url,
+          disableGit: false,
+          env: {
+            EMBED_PROVIDER: "ollama",
+            GIT_AUTHOR_NAME: "CI Author",
+            GIT_AUTHOR_EMAIL: "author@example.invalid",
+            GIT_AUTHOR_DATE: "2001-02-03T04:05:06+00:00",
+            GIT_COMMITTER_NAME: "CI Committer",
+            GIT_COMMITTER_EMAIL: "committer@example.invalid",
+            GIT_COMMITTER_DATE: "2002-03-04T05:06:07+00:00",
+            GIT_DIR: path.join(decoyDir, ".git"),
           },
-          {
-            ollamaUrl: embeddingServer.url,
-            disableGit: false,
-            env: {
-              EMBED_PROVIDER: "ollama",
-              MNEMONIC_GIT_ENV_ALLOWLIST: allowlist,
-              GIT_AUTHOR_NAME: "CI Author",
-              GIT_AUTHOR_EMAIL: "author@example.invalid",
-              GIT_COMMITTER_NAME: "CI Committer",
-              GIT_COMMITTER_EMAIL: "committer@example.invalid",
-              GIT_AUTHOR_DATE: unlistedAuthorDate,
-            },
-          },
-        );
+        },
+      );
 
-        expect(response.structuredContent?.["persistence"]).toMatchObject({
-          durability: "committed",
-        });
-        const { stdout } = await execFileAsync(
-          "git",
-          ["log", "-1", "--format=%an|%ae|%cn|%ce%n%aI"],
-          {
-            cwd: vaultDir,
-          },
-        );
-        const [identity, authorDate] = stdout.trim().split(/\r?\n/);
-        expect(identity).toBe(expected);
-        expect(authorDate).not.toBe(unlistedAuthorDate);
-      } finally {
-        await embeddingServer.close();
-      }
-    },
-    20000,
-  );
+      expect(response.structuredContent?.["persistence"]).toMatchObject({
+        durability: "committed",
+      });
+      const { stdout } = await execFileAsync(
+        "git",
+        ["log", "-1", "--format=%an|%ae|%at|%cn|%ce|%ct"],
+        { cwd: vaultDir },
+      );
+      expect(stdout.trim()).toBe(
+        "CI Author|author@example.invalid|981173106|" +
+          "CI Committer|committer@example.invalid|1015218367",
+      );
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 20000);
 });
