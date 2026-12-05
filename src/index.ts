@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 
 import { registerAllTools } from "./tools/index.js";
 import { registerPrompts } from "./prompts.js";
+import { registerBundledSkills } from "./skills.js";
 import { createServerContext, readPackageVersion } from "./context.js";
 import { startServer } from "./startup.js";
 import { buildServerInstructions } from "./server-instructions.js";
@@ -55,5 +56,6 @@ const server = new McpServer(
 
 registerAllTools(server, ctx, toolset);
 registerPrompts(server);
+await registerBundledSkills(server);
 
 await startServer(server, ctx);
