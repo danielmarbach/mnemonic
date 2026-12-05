@@ -4,6 +4,12 @@ All notable changes to `mnemonic` will be documented in this file.
 
 The format is loosely based on Keep a Changelog and uses semver-style version headings.
 
+## [Unreleased]
+
+### Changed
+
+- Updated `hash-wasm` to 4.13.0 and `simple-git` to 4.1.0.
+
 ## [1.0.0] - 2026-10-16
 
 First stable release. It includes everything from 1.0.0-rc.1 below.
