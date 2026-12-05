@@ -12,7 +12,8 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 
 ### Fixed
 
-- When a vault commit fails and manual git recovery is allowed, the recovery text now shows ready-to-run `git -C <checkout> add -- <files>` and `git commit -m <subject> -m <body> -- <files>` commands. They commit only the attempted files, so staged changes you haven't committed yet stay out of the memory commit. The retry contract's `attemptedCommit` gains an optional `gitRoot` field, the checkout that `files` are relative to ([#418](https://github.com/danielmarbach/mnemonic/issues/418)).
+- When a vault commit fails and manual git recovery is allowed, the recovery text now shows a ready-to-run `git -C <checkout> commit -m <subject> -m <body> -- <files>` command, preceded by `git add -- <files>` when staging was what failed. It commits only the attempted files, so staged changes you haven't committed yet stay out of the memory commit. The retry contract's `attemptedCommit` gains an optional `gitRoot` field, the checkout that `files` are relative to ([#418](https://github.com/danielmarbach/mnemonic/issues/418)).
+- A vault commit rejected without any error output, for example by a pre-commit hook that exits non-zero silently, is now reported as a failed commit with manual recovery guidance. It was previously reported as committed, although nothing was committed and the note stayed staged. Vault commits are also only attempted when the note paths themselves have changes, not when unrelated files elsewhere in the checkout happen to be staged.
 - Vault commits honor `GIT_AUTHOR_*` and `GIT_COMMITTER_*` from the launcher environment again, so automation can set the commit identity per run. The `simple-git` 4 upgrade had silently dropped them; other `GIT_*` variables stay filtered.
 
 ## [1.0.0] - 2026-10-16

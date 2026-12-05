@@ -17,6 +17,10 @@ const GIT_IDENTITY_ENV = [
   "GIT_COMMITTER_DATE",
 ];
 
+const SILENT_COMMIT_FAILURE =
+  "git commit exited without creating a commit and printed no error " +
+  "(for example, a hook rejected it without output)";
+
 export class GitOperationError extends Error {
   constructor(operation: "add" | "commit" | "push", cause: unknown) {
     const detail = cause instanceof Error ? cause.message : String(cause);
@@ -142,11 +146,25 @@ export class GitOps {
       }
 
       try {
-        const status = await this.git.status();
+        // Only staged changes inside the scoped paths count. Unrelated staged
+        // files elsewhere in the checkout would not be part of this commit.
+        const status = await this.git.status(["--", ...scopedFiles]);
         if (status.staged.length === 0) return { status: "skipped", reason: "no-changes" };
 
         const fullMessage = body ? `${message}\n\n${body}` : message;
-        await this.retryLockErrors("commit", () => this.git.commit(fullMessage, scopedFiles));
+        const result = await this.retryLockErrors("commit", () =>
+          this.git.commit(fullMessage, scopedFiles),
+        );
+
+        // simple-git only raises when git writes to stderr. A commit that exits
+        // non-zero silently (e.g. a pre-commit hook that rejects without output)
+        // resolves with an empty hash, so treat that as a failure.
+        if (!result?.commit) {
+          const errMessage = SILENT_COMMIT_FAILURE;
+          debugLog("git:commit", `failed: ${errMessage}`);
+          console.error(`[git] Commit failed: ${errMessage}`);
+          return { status: "failed", reason: "error", operation: "commit", error: errMessage };
+        }
 
         const displayMessage = body ? `${message} [...]` : message;
         console.error(`[git] Committed: ${displayMessage}`);
