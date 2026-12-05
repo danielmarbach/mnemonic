@@ -10,6 +10,10 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 
 - Updated `hash-wasm` to 4.13.0 and `simple-git` to 4.1.0.
 
+### Fixed
+
+- Vault commits honor `GIT_AUTHOR_*` and `GIT_COMMITTER_*` from the launcher environment again, so automation can set the commit identity per run. The `simple-git` 4 upgrade had silently dropped them; other `GIT_*` variables stay filtered.
+
 ## [1.0.0] - 2026-10-16
 
 First stable release. It includes everything from 1.0.0-rc.1 below.
