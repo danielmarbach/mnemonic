@@ -57,7 +57,7 @@
     ]
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "^2.0.0",
+    "@modelcontextprotocol/server": "^2.4.0",
     "gray-matter": "^4.0.3",
     "hash-wasm": "^4.12.0",
     "markdownlint": "^0.42.0",
