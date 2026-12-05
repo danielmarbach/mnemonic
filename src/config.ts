@@ -146,7 +146,7 @@ function normalizeProjectMemoryPolicies(value: unknown): Record<string, ProjectM
       policyRecord.defaultScope as (typeof PROJECT_POLICY_SCOPES)[number],
     )
       ? (policyRecord.defaultScope as (typeof PROJECT_POLICY_SCOPES)[number])
-      : "project";
+      : undefined;
 
     const consolidationMode = CONSOLIDATION_MODES.includes(
       policyRecord.consolidationMode as (typeof CONSOLIDATION_MODES)[number],
@@ -442,6 +442,15 @@ export class MnemonicConfigStore {
   async setProjectPolicy(policy: ProjectMemoryPolicy): Promise<void> {
     const config = await this.readAll();
     config.projectMemoryPolicies[policy.projectId] = policy;
+    await this.writeAll(config);
+  }
+
+  async deleteProjectPolicy(projectId: string): Promise<void> {
+    const config = await this.readAll();
+    if (!Object.hasOwn(config.projectMemoryPolicies, projectId)) {
+      return;
+    }
+    delete config.projectMemoryPolicies[projectId];
     await this.writeAll(config);
   }
 

@@ -6,6 +6,15 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 
 ## [Unreleased]
 
+### Added
+
+- `set_project_memory_policy` accepts `clear` to remove saved fields so their fallback applies again, and both policy tools now report the `effective` write scope, consolidation mode, and protected-branch settings.
+
+### Fixed
+
+- Setting a protected-branch pattern or another policy field no longer saves a default write scope as a side effect, so explicit `global` or `project` writes are not flagged as conflicts and unadopted projects still ask before creating `.mnemonic/` ([#417](https://github.com/danielmarbach/mnemonic/issues/417)).
+- Saving protected-branch patterns or a consolidation mode without a behavior no longer turns protected-branch confirmation off. Policies that save only a write scope keep allowing commits as before.
+
 ### Changed
 
 - Updated `hash-wasm` to 4.13.0 and `simple-git` to 4.1.0.

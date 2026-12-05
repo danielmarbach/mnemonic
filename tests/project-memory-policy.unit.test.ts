@@ -8,6 +8,7 @@ import {
   branchMatchesProtectedPattern,
   explicitScopeConflictsWithPolicy,
   isProtectedBranch,
+  resolveEffectivePolicy,
   resolveProtectedBranchBehavior,
   resolveProtectedBranchPatterns,
   resolveWriteScope,
@@ -121,6 +122,57 @@ describe("protected branch policy helpers", () => {
         updatedAt: "2026-03-13T10:00:00.000Z",
       }),
     ).toBe("allow");
+  });
+
+  it("asks when protected patterns are saved without a behavior", () => {
+    expect(
+      resolveProtectedBranchBehavior({
+        projectId: "p1",
+        defaultScope: "project",
+        protectedBranchPatterns: ["release/*"],
+        updatedAt: "2026-03-13T10:00:00.000Z",
+      }),
+    ).toBe("ask");
+  });
+
+  it("asks when the policy saves neither a scope nor a behavior", () => {
+    expect(
+      resolveProtectedBranchBehavior({
+        projectId: "p1",
+        consolidationMode: "delete",
+        updatedAt: "2026-03-13T10:00:00.000Z",
+      }),
+    ).toBe("ask");
+  });
+
+  it("prefers a saved behavior over every fallback", () => {
+    expect(
+      resolveProtectedBranchBehavior({
+        projectId: "p1",
+        protectedBranchPatterns: ["release/*"],
+        protectedBranchBehavior: "block",
+        updatedAt: "2026-03-13T10:00:00.000Z",
+      }),
+    ).toBe("block");
+  });
+
+  it("resolves effective values for an unadopted project without a saved scope", () => {
+    expect(
+      resolveEffectivePolicy(
+        {
+          projectId: "p1",
+          protectedBranchPatterns: ["release/*"],
+          updatedAt: "2026-03-13T10:00:00.000Z",
+        },
+        false,
+      ),
+    ).toEqual({
+      writeScope: "ask",
+      consolidationMode: "supersedes",
+      protectedBranchBehavior: "ask",
+      protectedBranchPatterns: ["release/*"],
+    });
+    expect(resolveEffectivePolicy(undefined, true).writeScope).toBe("project");
   });
 
   it("matches protected branch globs", () => {
