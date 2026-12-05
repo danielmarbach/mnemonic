@@ -83,6 +83,11 @@ export class GitOps {
     this.enabled = process.env["DISABLE_GIT"] !== "true";
   }
 
+  /** Absolute path of the git checkout that commits are made in. */
+  get root(): string {
+    return this.gitRoot;
+  }
+
   async init(): Promise<void> {
     // Defer simpleGit construction until here — the vault directory is
     // created by Storage.init() before GitOps.init() is called.

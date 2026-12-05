@@ -220,6 +220,9 @@ Typical next step:
                   },
                   "type": "array",
                 },
+                "gitRoot": {
+                  "type": "string",
+                },
                 "operation": {
                   "enum": [
                     "add",
@@ -1091,6 +1094,9 @@ Typical next step:
                       },
                       "type": "array",
                     },
+                    "gitRoot": {
+                      "type": "string",
+                    },
                     "operation": {
                       "enum": [
                         "add",
@@ -1301,6 +1307,9 @@ Typical next step:
                     "type": "string",
                   },
                   "type": "array",
+                },
+                "gitRoot": {
+                  "type": "string",
                 },
                 "operation": {
                   "enum": [
@@ -1589,6 +1598,9 @@ Typical next step:
                     "type": "string",
                   },
                   "type": "array",
+                },
+                "gitRoot": {
+                  "type": "string",
                 },
                 "operation": {
                   "enum": [
@@ -2176,6 +2188,9 @@ Typical next step:
                     "type": "string",
                   },
                   "type": "array",
+                },
+                "gitRoot": {
+                  "type": "string",
                 },
                 "operation": {
                   "enum": [
@@ -3027,6 +3042,9 @@ Typical next step:
                   },
                   "type": "array",
                 },
+                "gitRoot": {
+                  "type": "string",
+                },
                 "operation": {
                   "enum": [
                     "add",
@@ -3249,6 +3267,9 @@ Typical next step:
                     "type": "string",
                   },
                   "type": "array",
+                },
+                "gitRoot": {
+                  "type": "string",
                 },
                 "operation": {
                   "enum": [
@@ -4227,6 +4248,9 @@ Typical next step:
                         "type": "string",
                       },
                       "type": "array",
+                    },
+                    "gitRoot": {
+                      "type": "string",
                     },
                     "operation": {
                       "enum": [
@@ -6089,6 +6113,9 @@ Typical next step:
                   },
                   "type": "array",
                 },
+                "gitRoot": {
+                  "type": "string",
+                },
                 "operation": {
                   "enum": [
                     "add",
@@ -6484,6 +6511,9 @@ Typical next step:
                       },
                       "type": "array",
                     },
+                    "gitRoot": {
+                      "type": "string",
+                    },
                     "operation": {
                       "enum": [
                         "add",
@@ -6806,6 +6836,9 @@ Typical next step:
                   },
                   "type": "array",
                 },
+                "gitRoot": {
+                  "type": "string",
+                },
                 "operation": {
                   "enum": [
                     "add",
@@ -7076,6 +7109,9 @@ Typical next step:
                   },
                   "type": "array",
                 },
+                "gitRoot": {
+                  "type": "string",
+                },
                 "operation": {
                   "enum": [
                     "add",
@@ -7339,6 +7375,9 @@ Typical next step:
                   },
                   "type": "array",
                 },
+                "gitRoot": {
+                  "type": "string",
+                },
                 "operation": {
                   "enum": [
                     "add",
@@ -7598,6 +7637,9 @@ Typical next step:
                     "type": "string",
                   },
                   "type": "array",
+                },
+                "gitRoot": {
+                  "type": "string",
                 },
                 "operation": {
                   "enum": [
@@ -7861,6 +7903,9 @@ Typical next step:
                     "type": "string",
                   },
                   "type": "array",
+                },
+                "gitRoot": {
+                  "type": "string",
                 },
                 "operation": {
                   "enum": [
@@ -8239,6 +8284,9 @@ Typical next step:
                     "type": "string",
                   },
                   "type": "array",
+                },
+                "gitRoot": {
+                  "type": "string",
                 },
                 "operation": {
                   "enum": [
@@ -8813,6 +8861,9 @@ IMPORTANT: \`appendChild\`, \`prependChild\`, and \`replaceChildren\` do NOT wor
                         "type": "string",
                       },
                       "type": "array",
+                    },
+                    "gitRoot": {
+                      "type": "string",
                     },
                     "operation": {
                       "enum": [

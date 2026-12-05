@@ -181,6 +181,98 @@ describe("memory-lifecycle", () => {
     }
   }, 15000);
 
+  it("manual recovery commands commit only the attempted files and leave unrelated staged work staged", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+    tempDirs.push(vaultDir);
+    const embeddingServer = await startFakeEmbeddingServer();
+
+    try {
+      await initTestVaultRepo(vaultDir);
+      await writeFile(path.join(vaultDir, "README.md"), "initial\n", "utf-8");
+      await execFileAsync("git", ["add", "README.md"], { cwd: vaultDir });
+      await execFileAsync("git", ["commit", "-m", "init"], { cwd: vaultDir });
+
+      // Unrelated staged work that must not be swept into the memory commit.
+      await writeFile(path.join(vaultDir, "README.md"), "initial\nunrelated edit\n", "utf-8");
+      await execFileAsync("git", ["add", "README.md"], { cwd: vaultDir });
+
+      const hookPath = path.join(vaultDir, ".git", "hooks", "pre-commit");
+      await writeFile(hookPath, "#!/bin/sh\necho 'pre-commit rejected' >&2\nexit 1\n", {
+        encoding: "utf-8",
+        mode: 0o755,
+      });
+
+      const response = await callLocalMcpResponse(
+        vaultDir,
+        "remember",
+        {
+          title: 'Scoped recovery it\'s "quoted" $HOME',
+          content: "Commit must stay scoped to this note.",
+          tags: ["integration", "retry"],
+          scope: "global",
+          summary: "Recovery commands must not sweep unrelated staged files",
+        },
+        { ollamaUrl: embeddingServer.url, disableGit: false },
+      );
+
+      const noteId = extractRememberedId(response.text);
+      const noteRelPath = `notes/${noteId}.md`;
+      const persistence = response.structuredContent?.["persistence"] as Record<string, unknown>;
+      const git = persistence?.["git"] as Record<string, unknown>;
+      expect(git?.["commit"]).toBe("failed");
+      expect(git?.["commitOperation"]).toBe("commit");
+
+      const retry = persistence?.["retry"] as Record<string, unknown>;
+      const attempted = retry?.["attemptedCommit"] as Record<string, unknown>;
+      expect(attempted?.["gitRoot"]).toBe(path.resolve(vaultDir));
+      expect(attempted?.["files"]).toEqual([noteRelPath]);
+
+      expect(response.text).toContain("Recovery: manual exact git recovery allowed");
+      const lines = response.text.split("\n");
+      const header = lines.findIndex((line) => line.startsWith("Commands (POSIX shell"));
+      expect(header).toBeGreaterThan(-1);
+      const addCommand = lines[header + 1]!;
+      expect(addCommand).toMatch(/^git -C '.+' add -- '.+'$/);
+      // The commit command spans lines when the body is multi-line; it ends at
+      // the line carrying the closing pathspec.
+      const commitEnd = lines.findIndex(
+        (line, index) => index > header + 1 && line.endsWith(` -- '${noteRelPath}'`),
+      );
+      expect(commitEnd).toBeGreaterThan(header + 1);
+      const commitCommand = lines.slice(header + 2, commitEnd + 1).join("\n");
+      expect(commitCommand).toMatch(/^git -C '.+' commit -m '.+' -m '[\s\S]+' -- '.+'$/);
+
+      await execFileAsync("rm", [hookPath]);
+      await execFileAsync("sh", ["-c", `${addCommand}\n${commitCommand}`]);
+
+      const { stdout: committed } = await execFileAsync(
+        "git",
+        ["show", "--name-only", "--format=", "HEAD"],
+        { cwd: vaultDir },
+      );
+      expect(committed.trim().split("\n")).toEqual([noteRelPath]);
+
+      const { stdout: message } = await execFileAsync("git", ["log", "-1", "--format=%B"], {
+        cwd: vaultDir,
+      });
+      const expectedMessage = [attempted?.["subject"], attempted?.["body"]].join("\n\n");
+      expect(message.trim()).toBe(String(expectedMessage).trim());
+
+      const { stdout: stillStaged } = await execFileAsync(
+        "git",
+        ["diff", "--cached", "--name-only"],
+        { cwd: vaultDir },
+      );
+      // README.md must stay staged. (config.json may also be staged: the hook
+      // blocked mnemonic's startup config commit too.)
+      const stagedPaths = stillStaged.trim().split("\n");
+      expect(stagedPaths).toContain("README.md");
+      expect(stagedPaths).not.toContain(noteRelPath);
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 15000);
+
   it("returns retry metadata when policy commit fails after config mutation", async () => {
     const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
     const repoDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-project-"));
@@ -263,6 +355,8 @@ describe("memory-lifecycle", () => {
       expect(response.text).toContain("Recovery: rerun same tool call serially");
       expect(response.text).toContain("Do not replay same-vault mutations in parallel.");
       expect(response.text).not.toContain("Recovery: manual exact git recovery allowed");
+      expect(response.text).not.toContain("Commands (POSIX shell");
+      expect(response.text).not.toContain("git -C ");
 
       const retry = response.structuredContent?.["retry"] as Record<string, unknown>;
       expect(retry?.["mutationApplied"]).toBe(true);
