@@ -63,6 +63,7 @@ describe("GitOps", () => {
     fsAccess.mockReset();
 
     checkIsRepo.mockResolvedValue(true);
+    commit.mockResolvedValue({ commit: "abc1234" });
     status.mockResolvedValue({ staged: ["notes/test.md"] });
     getRemotes.mockResolvedValue([{ name: "origin" }]);
     // Default: no git conflict state files present
@@ -86,7 +87,7 @@ describe("GitOps", () => {
     const git = new GitOps("/tmp/repo");
     await git.init();
 
-    commit.mockResolvedValueOnce(undefined);
+    commit.mockResolvedValueOnce({ commit: "abc1234" });
 
     await git.commit("remember: test", ["notes/my-note.md"]);
 
@@ -99,7 +100,7 @@ describe("GitOps", () => {
     const git = new GitOps("/tmp/repo", ".mnemonic/notes");
     await git.init();
 
-    commit.mockResolvedValueOnce(undefined);
+    commit.mockResolvedValueOnce({ commit: "abc1234" });
 
     await git.commit("chore: init vault", []);
 
@@ -139,7 +140,7 @@ describe("GitOps", () => {
     add.mockRejectedValueOnce(new Error("Unable to create '.git/index.lock': File exists"));
     add.mockResolvedValueOnce(undefined);
     status.mockResolvedValueOnce({ staged: ["notes/test.md"] });
-    commit.mockResolvedValueOnce(undefined);
+    commit.mockResolvedValueOnce({ commit: "abc1234" });
 
     const result = await git.commitWithStatus("remember: test", ["notes/test.md"]);
 
@@ -161,6 +162,37 @@ describe("GitOps", () => {
     const failedResult = result as Extract<CommitResult, { status: "failed" }>;
     expect(failedResult.operation).toBe("add");
     expect(failedResult.error).toContain("index.lock");
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("reports a failure when git commit resolves without a commit hash (silent hook rejection)", async () => {
+    const { GitOps } = await import("../src/git.js");
+    const git = new GitOps("/tmp/repo");
+    await git.init();
+
+    // simple-git resolves instead of throwing when git exits non-zero without stderr.
+    commit.mockResolvedValueOnce({ commit: "", branch: "", author: null, root: false });
+
+    const result = await git.commitWithStatus("remember: test", ["notes/test.md"]);
+
+    expect(result.status).toBe("failed");
+    const failedResult = result as Extract<CommitResult, { status: "failed" }>;
+    expect(failedResult.operation).toBe("commit");
+    expect(failedResult.error).toContain("without creating a commit");
+  });
+
+  it("checks only the scoped paths for staged changes", async () => {
+    const { GitOps } = await import("../src/git.js");
+    const git = new GitOps("/tmp/repo");
+    await git.init();
+
+    // Unrelated staged files outside the scope must not trigger a commit attempt.
+    status.mockResolvedValueOnce({ staged: [] });
+
+    const result = await git.commitWithStatus("remember: test", ["notes/test.md"]);
+
+    expect(status).toHaveBeenCalledWith(["--", "notes/test.md"]);
+    expect(result).toEqual({ status: "skipped", reason: "no-changes" });
     expect(commit).not.toHaveBeenCalled();
   });
 
@@ -207,6 +239,7 @@ describe("GitOps", () => {
       if (addCallCount === 1) {
         await firstCommitGate.promise;
       }
+      return { commit: "abc1234" };
     });
 
     const gitA = new GitOps("/tmp/repo");
@@ -240,7 +273,7 @@ describe("GitOps", () => {
     add.mockResolvedValue(undefined);
     status.mockResolvedValue({ staged: ["notes/test.md"] });
     commit.mockRejectedValueOnce(new Error("signing failed"));
-    commit.mockResolvedValueOnce(undefined);
+    commit.mockResolvedValueOnce({ commit: "abc1234" });
 
     await expect(
       gitA.commitWithStatus("remember: first", ["notes/first.md"]),
