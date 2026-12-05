@@ -251,6 +251,7 @@ When `recall` called with `cwd`, project notes get a small **tiebreaker boost** 
 - Explicit `scope: "global"` on recall → main-vault notes by location: project-tagged personal notes are included ("repo you don't own" case), attached vault notes are excluded
 - Read tools without `cwd` (`recall`/`list`/`recent_memories`/`memory_graph`) → main vault only, with a hint telling the caller to pass `cwd`; `get`/`update`/`forget`/`where_is_memory` add the hint to not-found responses
 - Policy `ask` → ask: "Project vault" or "Private main vault"
+- Only set `defaultScope` when the user chose one; setting other policy fields never saves a scope, and `clear: ["defaultScope"]` removes one
 - `remember` without `cwd` → main vault
 - `move_memory` main-vault → project-vault rewrites `project` / `projectName` from `cwd`
 - `move_memory` project-vault → main-vault preserves project association while changing storage
@@ -335,7 +336,7 @@ Skills are loaded via the `skill` tool and extend agent capabilities with specia
 | `forget` | Delete note + embedding, git commit + push, cleanup relationships |
 | `get` | Fetch one or more notes by exact id; `includeRelationships: true` adds bounded 1-hop previews. Also resolves `doc:` and `chunk:` retrieval handles for exact document content from indexed document-source attachments. |
 | `get_project_identity` | Show effective project identity and remote override |
-| `get_project_memory_policy` | Show saved write scope, consolidation mode, protected-branch settings, and `maxAttachmentsPerProject` |
+| `get_project_memory_policy` | Show saved write scope, consolidation mode, protected-branch settings, and `maxAttachmentsPerProject`, plus `effective` values in force after fallbacks |
 | `list` | List notes filtered by scope/tags/storage, one page at a time (`limit` default 50, max 200; current project first, then other projects, then global, alphabetical by title). `total` counts all matches; pass `nextCursor` back as `cursor` with the same filters for the next page. Prefer `recall` over paging through everything. `storedIn: "attached"` filters to attached-repo notes only, `storedIn: "any"` includes attachments |
 | `list_attachments` | List all attached repositories for the current project with status (enabled, path-exists, branch, note count) |
 | `list_migrations` | List available migrations and pending count |
@@ -350,7 +351,7 @@ Skills are loaded via the `skill` tool and extend agent capabilities with specia
 | `set_attachment_branch` | Change the branch an attached repository reads from; requires `projectSlug` and `branch` |
 | `set_attachment_enabled` | Enable or disable an attached repository without removing config; requires `projectSlug` and `enabled` |
 | `set_project_identity` | Save which git remote defines project identity |
-| `set_project_memory_policy` | Save project policy defaults (scope, consolidation mode, protected-branch behavior/patterns, `maxAttachmentsPerProject`) |
+| `set_project_memory_policy` | Save project policy defaults (scope, consolidation mode, protected-branch behavior/patterns, `maxAttachmentsPerProject`); fields are independent, `clear` removes saved fields |
 | `sync` | MCP tool for git sync when remote exists plus embedding backfill always; also fetches attached repo branches and reconciles embeddings; indexes document-source attachments from a pinned git revision; `force: true` rebuilds all embeddings |
 | `unrelate` | Remove relationship between notes |
 | `update` | Update note content/title/tags/lifecycle; re-embeds when content changes |

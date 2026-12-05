@@ -274,11 +274,55 @@ describe("MnemonicConfigStore", () => {
     await expect(store.getProjectPolicy("project-a")).resolves.toEqual({
       projectId: "project-a",
       projectName: "Project A",
-      defaultScope: "project",
+      defaultScope: undefined,
       consolidationMode: "supersedes",
       protectedBranchBehavior: undefined,
       protectedBranchPatterns: ["main"],
       updatedAt: "2026-03-13T10:00:00.000Z",
+    });
+  });
+
+  it("loads a policy without defaultScope as unset instead of inventing one", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mnemonic-config-"));
+    tempDirs.push(dir);
+
+    await fs.writeFile(
+      path.join(dir, "config.json"),
+      JSON.stringify({
+        projectMemoryPolicies: {
+          "project-a": {
+            projectId: "project-a",
+            protectedBranchPatterns: ["release/*"],
+            updatedAt: "2026-03-13T10:00:00.000Z",
+          },
+        },
+      }),
+      "utf-8",
+    );
+
+    const policy = await new MnemonicConfigStore(dir).getProjectPolicy("project-a");
+    expect(policy?.defaultScope).toBeUndefined();
+    expect(policy?.protectedBranchPatterns).toEqual(["release/*"]);
+  });
+
+  it("deletes a project policy and leaves others intact", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mnemonic-config-"));
+    tempDirs.push(dir);
+
+    const store = new MnemonicConfigStore(dir);
+    for (const projectId of ["project-a", "project-b"]) {
+      await store.setProjectPolicy({
+        projectId,
+        defaultScope: "global",
+        updatedAt: "2026-03-13T10:00:00.000Z",
+      });
+    }
+    await store.deleteProjectPolicy("project-a");
+
+    const reloaded = new MnemonicConfigStore(dir);
+    await expect(reloaded.getProjectPolicy("project-a")).resolves.toBeUndefined();
+    await expect(reloaded.getProjectPolicy("project-b")).resolves.toMatchObject({
+      defaultScope: "global",
     });
   });
 });

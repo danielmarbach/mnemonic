@@ -3166,7 +3166,10 @@ Typical next step:
 Do not use this when:
 - You want to change the policy; use \`set_project_memory_policy\`
 
-Returns: saved policy values or an explanation of the fallback behavior.
+Returns:
+- \`defaultScope\`, \`consolidationMode\`, \`protectedBranchBehavior\`, \`protectedBranchPatterns\`: saved values only; absent means unset
+- \`effective\`: values actually applied after fallbacks (\`writeScope\`, \`consolidationMode\`, \`protectedBranchBehavior\`, \`protectedBranchPatterns\`), present even with no saved policy
+- \`maxAttachmentsPerProject\`, and \`updatedAt\` when a policy is saved
 
 Typical next step:
 - Call \`remember\` with explicit \`scope\` for a one-off override, or \`set_project_memory_policy\` to change defaults.",
@@ -3200,6 +3203,52 @@ Typical next step:
         },
         "defaultScope": {
           "type": "string",
+        },
+        "effective": {
+          "additionalProperties": false,
+          "description": "Values actually applied after fallbacks. Saved fields above are only what the policy stores; unset saved fields fall back to these.",
+          "properties": {
+            "consolidationMode": {
+              "description": "Consolidation mode applied when \`consolidate\` gets no explicit mode",
+              "enum": [
+                "supersedes",
+                "delete",
+              ],
+              "type": "string",
+            },
+            "protectedBranchBehavior": {
+              "description": "Behavior applied to project-vault commits on protected branches",
+              "enum": [
+                "ask",
+                "block",
+                "allow",
+              ],
+              "type": "string",
+            },
+            "protectedBranchPatterns": {
+              "description": "Branch patterns treated as protected, including built-in defaults",
+              "items": {
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "writeScope": {
+              "description": "Scope \`remember\` uses without an explicit scope: 'project', 'global', or 'ask' (saved 'ask' policy, or an unadopted project with no saved scope)",
+              "enum": [
+                "project",
+                "global",
+                "ask",
+              ],
+              "type": "string",
+            },
+          },
+          "required": [
+            "writeScope",
+            "consolidationMode",
+            "protectedBranchBehavior",
+            "protectedBranchPatterns",
+          ],
+          "type": "object",
         },
         "maxAttachmentsPerProject": {
           "type": "number",
@@ -7733,11 +7782,17 @@ Typical next step:
     "description": "Use this when:
 - A project should default to project or global storage
 - Protected-branch handling or consolidation behavior should be standardized
+- A saved policy field should be removed so its fallback applies again (\`clear\`)
 
 Do not use this when:
 - You only need a one-off write location for a single \`remember\` call
 
-Returns: saved project policy and effective values.
+Fields are independent: omitted fields keep their saved value, and setting one field never saves another. Leave \`defaultScope\` unset unless the user chose a default write scope; a saved scope makes \`remember\` flag explicit scopes that contradict it.
+
+Returns:
+- \`defaultScope\`, \`consolidationMode\`, \`protectedBranchBehavior\`, \`protectedBranchPatterns\`: saved values only; absent means unset
+- \`effective\`: values actually applied after fallbacks (\`writeScope\`, \`consolidationMode\`, \`protectedBranchBehavior\`, \`protectedBranchPatterns\`)
+- \`maxAttachmentsPerProject\`, \`updatedAt\`, and \`retry\` when the commit failed
 
 [mutating: writes config, git commits, may push]
 
@@ -7746,6 +7801,19 @@ Typical next step:
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "clear": {
+          "description": "Saved policy fields to remove so their fallback applies again. A field cannot be set and cleared in the same call. Clearing every field removes the saved policy.",
+          "items": {
+            "enum": [
+              "defaultScope",
+              "consolidationMode",
+              "protectedBranchBehavior",
+              "protectedBranchPatterns",
+            ],
+            "type": "string",
+          },
+          "type": "array",
+        },
         "consolidationMode": {
           "description": "Default consolidation mode: 'supersedes' preserves history (default), 'delete' removes sources immediately",
           "enum": [
@@ -7759,7 +7827,7 @@ Typical next step:
           "type": "string",
         },
         "defaultScope": {
-          "description": "Default storage: 'project' = shared project vault, 'global' = private main vault, 'ask' = prompt each time",
+          "description": "Default storage: 'project' = shared project vault, 'global' = private main vault, 'ask' = prompt each time. Omit unless the user chose a default.",
           "enum": [
             "project",
             "global",
@@ -7812,6 +7880,52 @@ Typical next step:
         },
         "defaultScope": {
           "type": "string",
+        },
+        "effective": {
+          "additionalProperties": false,
+          "description": "Values actually applied after fallbacks. Saved fields above are only what the policy stores; unset saved fields fall back to these.",
+          "properties": {
+            "consolidationMode": {
+              "description": "Consolidation mode applied when \`consolidate\` gets no explicit mode",
+              "enum": [
+                "supersedes",
+                "delete",
+              ],
+              "type": "string",
+            },
+            "protectedBranchBehavior": {
+              "description": "Behavior applied to project-vault commits on protected branches",
+              "enum": [
+                "ask",
+                "block",
+                "allow",
+              ],
+              "type": "string",
+            },
+            "protectedBranchPatterns": {
+              "description": "Branch patterns treated as protected, including built-in defaults",
+              "items": {
+                "type": "string",
+              },
+              "type": "array",
+            },
+            "writeScope": {
+              "description": "Scope \`remember\` uses without an explicit scope: 'project', 'global', or 'ask' (saved 'ask' policy, or an unadopted project with no saved scope)",
+              "enum": [
+                "project",
+                "global",
+                "ask",
+              ],
+              "type": "string",
+            },
+          },
+          "required": [
+            "writeScope",
+            "consolidationMode",
+            "protectedBranchBehavior",
+            "protectedBranchPatterns",
+          ],
+          "type": "object",
         },
         "maxAttachmentsPerProject": {
           "type": "number",

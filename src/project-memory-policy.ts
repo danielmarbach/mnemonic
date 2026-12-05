@@ -21,10 +21,19 @@ export const PROTECTED_BRANCH_BEHAVIORS = [
 ] as const satisfies readonly ProtectedBranchBehavior[];
 export const DEFAULT_PROTECTED_BRANCH_PATTERNS = ["main", "master", "release*"] as const;
 
+export const CLEARABLE_POLICY_FIELDS = [
+  "defaultScope",
+  "consolidationMode",
+  "protectedBranchBehavior",
+  "protectedBranchPatterns",
+] as const;
+export type ClearablePolicyField = (typeof CLEARABLE_POLICY_FIELDS)[number];
+
 export interface ProjectMemoryPolicy {
   projectId: string;
   projectName?: string;
-  defaultScope: ProjectPolicyScope;
+  /** Unset means no deliberate choice: writes follow normal routing and the scope-conflict guard stays off. */
+  defaultScope?: ProjectPolicyScope;
   /** Default consolidation mode for this project. "supersedes" preserves history, "delete" removes sources. */
   consolidationMode?: ConsolidationMode;
   /** Globbing patterns used to identify protected branches in local workflows. */
@@ -40,25 +49,76 @@ export function resolveConsolidationMode(
   return policy?.consolidationMode ?? "supersedes";
 }
 
+export type PolicyFields = Pick<ProjectMemoryPolicy, ClearablePolicyField>;
+
+export function hasPolicyFields(policy: PolicyFields): boolean {
+  return CLEARABLE_POLICY_FIELDS.some((field) => policy[field] !== undefined);
+}
+
+function hasProtectedBranchPatterns(policy: ProjectMemoryPolicy | undefined): boolean {
+  return normalizeProtectedBranchPatterns(policy?.protectedBranchPatterns) !== undefined;
+}
+
 export function resolveProtectedBranchBehavior(
   policy: ProjectMemoryPolicy | undefined,
 ): ProtectedBranchBehavior {
-  if (!policy) {
-    return "ask";
+  if (policy?.protectedBranchBehavior) {
+    return policy.protectedBranchBehavior;
   }
 
-  return policy.protectedBranchBehavior ?? "allow";
+  // Scope-only policies predate branch settings (#51) and keep committing without prompts.
+  if (policy?.defaultScope !== undefined && !hasProtectedBranchPatterns(policy)) {
+    return "allow";
+  }
+
+  return "ask";
+}
+
+export const EFFECTIVE_WRITE_SCOPES = [...WRITE_SCOPES, "ask"] as const satisfies readonly (
+  WriteScope | "ask"
+)[];
+
+export interface EffectiveProjectPolicy {
+  writeScope: (typeof EFFECTIVE_WRITE_SCOPES)[number];
+  consolidationMode: ConsolidationMode;
+  protectedBranchBehavior: ProtectedBranchBehavior;
+  protectedBranchPatterns: string[];
+}
+
+export function resolveEffectivePolicy(
+  policy: ProjectMemoryPolicy | undefined,
+  projectVaultExists: boolean,
+): EffectiveProjectPolicy {
+  return {
+    writeScope: resolveWriteScope(undefined, policy?.defaultScope, true, projectVaultExists),
+    consolidationMode: resolveConsolidationMode(policy),
+    protectedBranchBehavior: resolveProtectedBranchBehavior(policy),
+    protectedBranchPatterns: resolveProtectedBranchPatterns(policy),
+  };
+}
+
+export function formatEffectivePolicy(effective: EffectiveProjectPolicy): string {
+  return (
+    `effective: writeScope=${effective.writeScope}, consolidationMode=${effective.consolidationMode}, ` +
+    `protectedBranchBehavior=${effective.protectedBranchBehavior}, ` +
+    `protectedBranchPatterns=${effective.protectedBranchPatterns.join("|")}`
+  );
+}
+
+/** Trims patterns; an empty result means "no saved patterns" so built-in defaults apply. */
+export function normalizeProtectedBranchPatterns(
+  patterns: readonly string[] | undefined,
+): string[] | undefined {
+  const normalized = patterns?.map((pattern) => pattern.trim()).filter((p) => p.length > 0);
+  return normalized && normalized.length > 0 ? normalized : undefined;
 }
 
 export function resolveProtectedBranchPatterns(policy: ProjectMemoryPolicy | undefined): string[] {
-  const patterns = policy?.protectedBranchPatterns
-    ?.map((pattern) => pattern.trim())
-    .filter((pattern) => pattern.length > 0);
-  if (!patterns || patterns.length === 0) {
-    return [...DEFAULT_PROTECTED_BRANCH_PATTERNS];
-  }
-
-  return patterns;
+  return (
+    normalizeProtectedBranchPatterns(policy?.protectedBranchPatterns) ?? [
+      ...DEFAULT_PROTECTED_BRANCH_PATTERNS,
+    ]
+  );
 }
 
 export function branchMatchesProtectedPattern(branch: string, pattern: string): boolean {

@@ -4,6 +4,12 @@ import { NOTE_ROLES, RELATIONSHIP_TYPES } from "./storage.js";
 import type { NoteLifecycle, NoteRole, RelationshipType } from "./storage.js";
 import { MERGE_RISKS } from "./consolidate.js";
 import type { MergeRisk } from "./consolidate.js";
+import {
+  CONSOLIDATION_MODES,
+  EFFECTIVE_WRITE_SCOPES,
+  PROTECTED_BRANCH_BEHAVIORS,
+} from "./project-memory-policy.js";
+import type { EffectiveProjectPolicy } from "./project-memory-policy.js";
 
 export const CONSOLIDATE_CLASSIFICATIONS = [
   "lineage",
@@ -628,6 +634,7 @@ export interface PolicyResult extends Record<string, unknown> {
   protectedBranchBehavior?: string;
   maxAttachmentsPerProject?: number;
   updatedAt?: string;
+  effective?: EffectiveProjectPolicy;
   retry?: MutationRetryContract;
 }
 
@@ -1995,6 +2002,27 @@ export const PolicyResultSchema = z.object({
   protectedBranchBehavior: z.string().optional(),
   maxAttachmentsPerProject: z.number().optional(),
   updatedAt: z.string().optional(),
+  effective: z
+    .object({
+      writeScope: z
+        .enum(EFFECTIVE_WRITE_SCOPES)
+        .describe(
+          "Scope `remember` uses without an explicit scope: 'project', 'global', or 'ask' (saved 'ask' policy, or an unadopted project with no saved scope)",
+        ),
+      consolidationMode: z
+        .enum(CONSOLIDATION_MODES)
+        .describe("Consolidation mode applied when `consolidate` gets no explicit mode"),
+      protectedBranchBehavior: z
+        .enum(PROTECTED_BRANCH_BEHAVIORS)
+        .describe("Behavior applied to project-vault commits on protected branches"),
+      protectedBranchPatterns: z
+        .array(z.string())
+        .describe("Branch patterns treated as protected, including built-in defaults"),
+    })
+    .optional()
+    .describe(
+      "Values actually applied after fallbacks. Saved fields above are only what the policy stores; unset saved fields fall back to these.",
+    ),
   retry: PersistenceStatusSchema.shape.retry,
 });
 

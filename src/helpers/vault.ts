@@ -183,9 +183,9 @@ export async function formatProjectPolicyLine(
   }
   const policy = await ctx.configStore.getProjectPolicy(projectId);
   if (!policy) {
-    return "Policy: none (fallback write scope with cwd is project)";
+    return "Policy: none (writes follow normal routing)";
   }
-  return `Policy: default write scope ${policy.defaultScope} (updated ${policy.updatedAt})`;
+  return `Policy: default write scope ${policy.defaultScope ?? "unset (normal routing)"} (updated ${policy.updatedAt})`;
 }
 
 export const ROLE_LIFECYCLE_DEFAULTS = {

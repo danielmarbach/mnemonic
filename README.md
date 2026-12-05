@@ -357,7 +357,7 @@ Two vault types store notes:
 
 `cwd` sets project context; `scope` picks storage:
 
-- `cwd` + `scope: "project"` _(default when `cwd` is present and no policy is saved)_ → project vault (`.mnemonic/`)
+- `cwd` + `scope: "project"` _(default when `cwd` is present and no write scope is saved)_ → project vault (`.mnemonic/`)
 - `cwd` + `scope: "global"` → main vault, with project association in frontmatter
 - no `cwd` → main vault as a plain global memory
 
@@ -367,6 +367,10 @@ Use `set_project_memory_policy` to save per-project defaults:
 - consolidation mode (`supersedes`, `delete`)
 - protected-branch behavior for project-vault writes (`ask`, `block`, `allow`)
 - protected-branch patterns (glob strings; defaults are `main`, `master`, `release*`)
+
+Each field is independent: setting one never saves another, and omitted fields keep their saved value. Pass `clear` (for example `clear: ["defaultScope"]`) to remove saved fields so their fallback applies again; clearing every field removes the policy. Both policy tools return the saved fields plus `effective` values, which show the write scope, consolidation mode, and protected-branch settings actually in force after fallbacks.
+
+Without a saved `protectedBranchBehavior`, protected-branch commits ask for confirmation. The one exception is a policy that saves only a write scope and no branch patterns, which allows commits, as it did before branch settings existed.
 
 When write scope policy is `ask`, `remember` returns a clear storage choice instead of guessing. On supported MCP clients, it asks you to choose project or global storage through the client UI. When protected-branch behavior is `ask`, mutating tools that would commit to the project vault ask for one-time confirmation through the client UI. Clients without that support return the `allowProtectedBranch: true` override option and instructions for persisting `block` or `allow`.
 
@@ -570,7 +574,7 @@ Imported notes are written to the main vault with `lifecycle: permanent` and `sc
 | `forget`                    | Delete note + embedding, git commit + push, cleanup relationships                                                                                   |
 | `get`                       | Fetch one or more notes by exact id; `includeRelationships: true` adds bounded 1-hop previews. Also resolves `doc:` and `chunk:` retrieval handles for exact document content from indexed document-source attachments.                                                       |
 | `get_project_identity`      | Show effective project identity and remote override                                                                                                 |
-| `get_project_memory_policy` | Show saved write scope, consolidation mode, protected-branch settings, and `maxAttachmentsPerProject`                                               |
+| `get_project_memory_policy` | Show saved write scope, consolidation mode, protected-branch settings, and `maxAttachmentsPerProject`, plus `effective` values in force             |
 | `list`                      | List notes filtered by scope/tags/storage, 50 per page by default (current project first, then alphabetical); follow `nextCursor` for more. `storedIn: "attached"` filters to attached-repo notes |
 | `list_attachments`          | List all attached repositories for the current project with status                                                                                  |
 | `list_migrations`           | List available migrations and pending count                                                                                                         |
@@ -585,7 +589,7 @@ Imported notes are written to the main vault with `lifecycle: permanent` and `sc
 | `set_attachment_branch`     | Change the branch an attached repository reads from; requires `projectSlug` and `branch`                                                            |
 | `set_attachment_enabled`    | Enable or disable an attached repository; requires `projectSlug` and `enabled`                                                                      |
 | `set_project_identity`      | Save which git remote defines project identity                                                                                                      |
-| `set_project_memory_policy` | Save project policy defaults (scope, consolidation mode, protected-branch behavior/patterns, `maxAttachmentsPerProject`)                            |
+| `set_project_memory_policy` | Save project policy defaults (scope, consolidation mode, protected-branch behavior/patterns, `maxAttachmentsPerProject`); `clear` removes fields    |
 | `sync`                      | Git sync + embedding backfill + attached repo reconciliation; indexes document-source attachments from a pinned git revision; `force: true` rebuilds all embeddings                                                 |
 | `unrelate`                  | Remove relationship between notes                                                                                                                   |
 | `update`                    | Update note content/title/tags/lifecycle; re-embeds when content changes                                                                            |
