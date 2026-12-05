@@ -314,6 +314,10 @@ Keep these high-level anchors in mind:
 | `mnemonic-rpi-workflow` | Optional. Returns the RPIR stage protocol and conventions: request root note pattern, stage checklists, apply/task split, sparse relationship conventions, subagent handoff contract, and commit discipline. |
 | `mnemonic-workflow-hint` | Optional. Returns a compact decision protocol: use `recall` or `list` first, inspect with `get`, update existing memories, remember only when nothing matches, then organize with `relate`, `consolidate`, or `move_memory`. It also reinforces summary-first orientation via `project_memory_summary`, recovery of temporary working state only after orientation, and that roles are optional hints while lifecycle remains separate. |
 
+## Served skills
+
+`src/skills.ts` publishes every folder under `skills/` over the MCP Skills extension (SEP-2640) at startup. Loading is fail-soft: a missing folder or invalid skill is logged and skipped, never fatal. `SKILL.md` frontmatter must be strict YAML (quote values containing `: `); `tests/skills.unit.test.ts` loads every bundled skill in strict mode to catch that.
+
 ## Skills
 
 Skills are loaded via the `skill` tool and extend agent capabilities with specialized knowledge and workflows.

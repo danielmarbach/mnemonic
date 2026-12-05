@@ -2074,6 +2074,7 @@ VAULT_PATH = <span class="str">"/Users/you/mnemonic-vault"</span></pre>
       <h3>No system prompt required</h3>
       <p>Mnemonic's tools are self-describing. Each includes "use when" and "do not use when" guidance, behavioral annotations, and typed schemas. Most models can use them correctly from tool metadata alone.</p>
       <p>For memory-tool protocol guidance, use <code style="font-family:JetBrains Mono,monospace;font-size:0.85em;color:var(--cyan-lt)">mnemonic-workflow-hint</code>. For structured task execution guidance, use <code style="font-family:JetBrains Mono,monospace;font-size:0.85em;color:var(--cyan-lt)">mnemonic-rpi-workflow</code>.</p>
+      <p>The bundled skills are also served over the MCP Skills extension, so clients that support it can read them from the running server. They always match the installed version. For clients that only load skills from disk, install them with the helper below.</p>
     </div>
 
     <div class="code-block fade-up" style="margin-top:24px">
