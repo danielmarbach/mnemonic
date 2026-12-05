@@ -8,11 +8,14 @@ tags:
   - decision
 lifecycle: permanent
 createdAt: '2026-12-05T16:59:45.919Z'
-updatedAt: '2026-12-05T16:59:45.919Z'
+updatedAt: '2026-12-05T16:59:51.843Z'
 role: decision
 alwaysLoad: false
 project: github-com-danielmarbach-mnemonic
 projectName: mnemonic
+relatedTo:
+  - id: project-memory-policy-defaults-storage-location-f563f634
+    type: derives-from
 memoryVersion: 1
 ---
 Decision (issue #417, branch fix/independent-policy-scope): saved project memory policy fields are independent.
