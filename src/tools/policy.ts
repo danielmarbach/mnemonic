@@ -12,7 +12,6 @@ import {
   hasPolicyFields,
   normalizeProtectedBranchPatterns,
   resolveEffectivePolicy,
-  type EffectiveProjectPolicy,
   type PolicyFields,
   type ProjectMemoryPolicy,
 } from "../project-memory-policy.js";
@@ -23,15 +22,6 @@ import {
   formatRetrySummary,
 } from "../helpers/persistence.js";
 import { PolicyResultSchema, type PolicyResult } from "../structured-content.js";
-
-async function resolveEffectivePolicyForCwd(
-  ctx: ServerContext,
-  cwd: string,
-  policy: ProjectMemoryPolicy | undefined,
-): Promise<EffectiveProjectPolicy> {
-  const projectVaultExists = Boolean(await ctx.vaultManager.getProjectVaultIfExists(cwd));
-  return resolveEffectivePolicy(policy, projectVaultExists);
-}
 
 export function registerSetProjectMemoryPolicyTool(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
@@ -158,7 +148,11 @@ export function registerSetProjectMemoryPolicyTool(server: McpServer, ctx: Serve
         };
       }
 
-      const existing = await ctx.configStore.getProjectPolicy(project.id);
+      // Resolved before any write so a failure can't leave config saved but uncommitted.
+      const [existing, projectVaultExists] = await Promise.all([
+        ctx.configStore.getProjectPolicy(project.id),
+        ctx.vaultManager.hasProjectVault(cwd),
+      ]);
       const saved: PolicyFields = {
         defaultScope: cleared.has("defaultScope")
           ? undefined
@@ -191,7 +185,7 @@ export function registerSetProjectMemoryPolicyTool(server: McpServer, ctx: Serve
         await ctx.configStore.setMaxAttachmentsPerProject(maxAttachmentsPerProject);
       }
 
-      const effective = await resolveEffectivePolicyForCwd(ctx, cwd, policy);
+      const effective = resolveEffectivePolicy(policy, projectVaultExists);
       const savedScopeLabel = saved.defaultScope ?? "unset";
       const savedDetails = [
         `defaultScope=${savedScopeLabel}`,
@@ -316,11 +310,12 @@ export function registerGetProjectMemoryPolicyTool(server: McpServer, ctx: Serve
         return projectNotFoundResponse(cwd);
       }
 
-      const [policy, maxAttachmentsPerProject] = await Promise.all([
+      const [policy, maxAttachmentsPerProject, projectVaultExists] = await Promise.all([
         ctx.configStore.getProjectPolicy(project.id),
         ctx.configStore.getMaxAttachmentsPerProject(),
+        ctx.vaultManager.hasProjectVault(cwd),
       ]);
-      const effective = await resolveEffectivePolicyForCwd(ctx, cwd, policy);
+      const effective = resolveEffectivePolicy(policy, projectVaultExists);
       if (!policy) {
         const structuredContent: PolicyResult = {
           action: "policy_shown",

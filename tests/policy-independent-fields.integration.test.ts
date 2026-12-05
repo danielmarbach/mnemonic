@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, readFile, readdir, stat } from "fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, stat } from "fs/promises";
 import os from "os";
 import path from "path";
 
@@ -22,7 +22,7 @@ async function readSavedPolicies(vaultDir: string): Promise<Record<string, Saved
   return raw.projectMemoryPolicies ?? {};
 }
 
-async function setup(): Promise<{
+async function setup(branch?: string): Promise<{
   vaultDir: string;
   repoDir: string;
   call: (
@@ -35,7 +35,7 @@ async function setup(): Promise<{
   const repoDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-policy-repo-"));
   tempDirs.push(vaultDir, repoDir);
   await initTestVaultRepo(vaultDir);
-  await initTestRepo(repoDir);
+  await initTestRepo(repoDir, branch);
   const embeddingServer = await startFakeEmbeddingServer();
   return {
     vaultDir,
@@ -205,6 +205,89 @@ describe("set_project_memory_policy independent fields (#417)", () => {
       await close();
     }
   }, 15000);
+
+  it("restores ask when a saved behavior is cleared but patterns stay", async () => {
+    const { repoDir, call, close } = await setup("release/1.0");
+    try {
+      await call("set_project_memory_policy", {
+        cwd: repoDir,
+        protectedBranchPatterns: ["release/*"],
+        protectedBranchBehavior: "block",
+      });
+      const blocked = await call(
+        "remember",
+        rememberArgs(repoDir, "Blocked on release", "project"),
+      );
+      expect(blocked.text).toContain('Policy is set to `protectedBranchBehavior: "block"`');
+
+      await call("set_project_memory_policy", {
+        cwd: repoDir,
+        clear: ["protectedBranchBehavior"],
+      });
+      const policy = await call("get_project_memory_policy", { cwd: repoDir });
+      const result = PolicyResultSchema.parse(policy.structuredContent);
+      expect(result.protectedBranchBehavior).toBeUndefined();
+      expect(result.protectedBranchPatterns).toEqual(["release/*"]);
+      expect(result.effective?.protectedBranchBehavior).toBe("ask");
+
+      const asked = await call("remember", rememberArgs(repoDir, "Asked on release", "project"));
+      expect(asked.text).toContain("Protected branch check");
+    } finally {
+      await close();
+    }
+  }, 30000);
+
+  it("falls back to legacy allow when patterns are cleared from a scope-only policy", async () => {
+    const { repoDir, call, close } = await setup("release/1.0");
+    try {
+      await call("set_project_memory_policy", {
+        cwd: repoDir,
+        defaultScope: "project",
+        protectedBranchPatterns: ["release/*"],
+      });
+      const asked = await call("remember", rememberArgs(repoDir, "Asked with patterns"));
+      expect(asked.text).toContain("Protected branch check");
+
+      await call("set_project_memory_policy", {
+        cwd: repoDir,
+        clear: ["protectedBranchPatterns"],
+      });
+      const policy = await call("get_project_memory_policy", { cwd: repoDir });
+      const result = PolicyResultSchema.parse(policy.structuredContent);
+      expect(result.defaultScope).toBe("project");
+      expect(result.protectedBranchPatterns).toBeUndefined();
+      expect(result.effective).toMatchObject({
+        protectedBranchBehavior: "allow",
+        protectedBranchPatterns: ["main", "master", "release*"],
+      });
+
+      const allowed = await call("remember", rememberArgs(repoDir, "Allowed after clear"));
+      expect(allowed.text).not.toContain("Protected branch check");
+      const noteId = extractRememberedId(allowed.text);
+      await expect(
+        stat(path.join(repoDir, ".mnemonic", "notes", `${noteId}.md`)),
+      ).resolves.toBeDefined();
+    } finally {
+      await close();
+    }
+  }, 30000);
+
+  it("reads policy without creating project vault directories", async () => {
+    const { repoDir, call, close } = await setup();
+    try {
+      await mkdir(path.join(repoDir, ".mnemonic", "notes"), { recursive: true });
+
+      const policy = await call("get_project_memory_policy", { cwd: repoDir });
+      expect(PolicyResultSchema.parse(policy.structuredContent).effective?.writeScope).toBe(
+        "project",
+      );
+      await call("set_project_memory_policy", { cwd: repoDir, consolidationMode: "delete" });
+
+      expect((await readdir(path.join(repoDir, ".mnemonic"))).sort()).toEqual(["notes"]);
+    } finally {
+      await close();
+    }
+  }, 30000);
 
   it("reports effective protected-branch values separately from saved ones", async () => {
     const { repoDir, call, close } = await setup();

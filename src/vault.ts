@@ -162,6 +162,17 @@ export class VaultManager {
     return this.loadAllVaultsForRoot(gitRoot, false);
   }
 
+  /** Like getProjectVaultIfExists but never loads the vault, so it touches nothing on disk. */
+  async hasProjectVault(cwd: string): Promise<boolean> {
+    const gitRoot = await findGitRoot(cwd);
+    if (!gitRoot || this.isMainRepo(gitRoot)) return false;
+    const resolved = path.resolve(gitRoot);
+    return (
+      this.primaryProjectVaults.has(resolved) ||
+      (await pathExists(path.join(resolved, ".mnemonic")))
+    );
+  }
+
   /**
    * Return a specific project vault by its vault folder name (e.g. ".mnemonic-submodule1")
    * within the git root for the given cwd.
