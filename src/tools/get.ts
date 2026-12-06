@@ -28,7 +28,7 @@ import {
   isDocumentEntityRef,
   parseEntityRef as parseDocumentEntityRef,
 } from "../document-entity-ref.js";
-import { getCurrentGeneration, withGenerationLock } from "../generation-storage.js";
+import { getCurrentGeneration } from "../generation-storage.js";
 import { lazyLoadGeneration } from "../document-lazy-load.js";
 import type { DocumentGeneration } from "../retrieval-document.js";
 
@@ -63,13 +63,9 @@ async function ensureDocumentGeneration(
     ? path.join(projectVault.storage.embeddingsDir, "doc-source")
     : path.join(ctx.vaultManager.main.storage.embeddingsDir, "doc-source");
 
-  return withGenerationLock(project.id, attachmentId, async () => {
-    const recheck = getCurrentGeneration(project.id, attachmentId);
-    if (recheck) return recheck;
-    return lazyLoadGeneration(project.id, attachmentId, docConfig, ctx, docSourceBase).catch(
-      () => null,
-    );
-  });
+  return lazyLoadGeneration(project.id, attachmentId, docConfig, ctx, docSourceBase).catch(
+    () => null,
+  );
 }
 
 export function registerGetTool(server: McpServer, ctx: ServerContext): void {
