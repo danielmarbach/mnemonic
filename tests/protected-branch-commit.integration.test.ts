@@ -5,6 +5,7 @@ import path from "path";
 
 import {
   callLocalMcpResponse,
+  createPersistentMcpSession,
   execFileAsync,
   extractRememberedId,
   initTestRepo,
@@ -424,5 +425,198 @@ describe("commit-time protected branch policy", () => {
         await embeddingServer.close();
       }
     }, 120000);
+
+    describe("when the vault being cleaned belongs to a different project than the call's cwd", () => {
+      async function setUpTwoProjectsInOneSession(policies: {
+        repoA: "allow" | undefined;
+        repoB: "allow" | undefined;
+      }) {
+        const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+        const repoA = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-project-a-"));
+        const repoB = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-project-b-"));
+        tempDirs.push(vaultDir, repoA, repoB);
+        await initTestVaultRepo(vaultDir);
+        await initTestRepo(repoA, "main");
+        await initTestRepo(repoB, "main");
+
+        const embeddingServer = await startFakeEmbeddingServer();
+        const session = await createPersistentMcpSession(vaultDir, {
+          ollamaUrl: embeddingServer.url,
+          disableGit: false,
+        });
+
+        const remember = async (title: string, cwd: string, scope: "project" | "global") => {
+          const response = await session.callTool("remember", {
+            title,
+            content: `${title} body for cross-project cleanup.`,
+            tags: ["integration", "protected-branch"],
+            summary: `Create ${title}`,
+            scope,
+            cwd,
+            allowProtectedBranch: true,
+          });
+          return extractRememberedId(response.text);
+        };
+        const relate = async (fromId: string, toId: string, type: string, cwd: string) => {
+          const response = await session.callTool("relate", {
+            fromId,
+            toId,
+            type,
+            bidirectional: false,
+            cwd,
+            allowProtectedBranch: true,
+          });
+          expect(response.text).not.toContain("Git failure");
+        };
+
+        const globalIds = [
+          await remember("Cross project cleanup global one", repoA, "global"),
+          await remember("Cross project cleanup global two", repoA, "global"),
+        ];
+        const repoBNoteId = await remember("Cross project cleanup note in B", repoB, "project");
+        for (const globalId of globalIds) {
+          await relate(repoBNoteId, globalId, "related-to", repoB);
+        }
+        expect(await gitStatus(repoB)).toBe("");
+
+        for (const [cwd, behavior] of [
+          [repoA, policies.repoA],
+          [repoB, policies.repoB],
+        ] as const) {
+          if (behavior) {
+            const setPolicy = await session.callTool("set_project_memory_policy", {
+              cwd,
+              protectedBranchBehavior: behavior,
+            });
+            expect(setPolicy.text).toContain(`protectedBranchBehavior=${behavior}`);
+          }
+        }
+
+        return { vaultDir, repoA, repoB, session, embeddingServer, globalIds, repoBNoteId, relate };
+      }
+
+      type TwoProjects = Awaited<ReturnType<typeof setUpTwoProjectsInOneSession>>;
+
+      async function snapshotUntouched(setup: TwoProjects) {
+        const files = [
+          path.join(setup.repoB, ".mnemonic", "notes", `${setup.repoBNoteId}.md`),
+          ...setup.globalIds.map((id) => path.join(setup.vaultDir, "notes", `${id}.md`)),
+        ];
+        const contents = await Promise.all(files.map((file) => readFile(file, "utf-8")));
+        const notes = (await readdir(path.join(setup.vaultDir, "notes"))).sort();
+        return async () => {
+          expect(await Promise.all(files.map((file) => readFile(file, "utf-8")))).toEqual(contents);
+          expect((await readdir(path.join(setup.vaultDir, "notes"))).sort()).toEqual(notes);
+          expect(await gitStatus(setup.repoA)).toBe("");
+          expect(await gitStatus(setup.repoB)).toBe("");
+          expect(await gitStatus(setup.vaultDir, "notes")).toBe("");
+        };
+      }
+
+      async function expectCleanedAndCommitted(setup: TwoProjects, removedIds: string[]) {
+        const repoBNote = await readFile(
+          path.join(setup.repoB, ".mnemonic", "notes", `${setup.repoBNoteId}.md`),
+          "utf-8",
+        );
+        for (const id of removedIds) {
+          expect(repoBNote).not.toContain(id);
+        }
+        expect(await gitStatus(setup.repoA)).toBe("");
+        expect(await gitStatus(setup.repoB)).toBe("");
+        expect(await gitStatus(setup.vaultDir, "notes")).toBe("");
+        expect((await gitSubjects(setup.repoB))[0]).toMatch(/^(consolidate|prune)/);
+      }
+
+      const deleteModeMerge = (setup: TwoProjects) =>
+        setup.session.callTool("consolidate", {
+          cwd: setup.repoA,
+          strategy: "execute-merge",
+          mode: "delete",
+          mergePlan: {
+            sourceIds: setup.globalIds,
+            targetTitle: "Cross project cleanup merge target",
+          },
+        });
+
+      const supersedeFirstGlobalNote = async (setup: TwoProjects) => {
+        const [newerId, olderId] = setup.globalIds;
+        if (newerId === undefined || olderId === undefined) {
+          throw new Error("expected two global note ids");
+        }
+        await setup.relate(newerId, olderId, "supersedes", setup.repoA);
+      };
+
+      const pruneSuperseded = (setup: TwoProjects) =>
+        setup.session.callTool("consolidate", {
+          cwd: setup.repoA,
+          strategy: "prune-superseded",
+          mode: "delete",
+        });
+
+      it("execute-merge in delete mode asks for consent when the other project's policy asks, even if the cwd project allows", async () => {
+        const setup = await setUpTwoProjectsInOneSession({ repoA: "allow", repoB: undefined });
+        try {
+          const expectUntouched = await snapshotUntouched(setup);
+
+          const blocked = await deleteModeMerge(setup);
+
+          expect(blocked.text).toContain("Protected branch check");
+          expect(blocked.text).toContain("`consolidate`");
+          await expectUntouched();
+        } finally {
+          await setup.session.close();
+          await setup.embeddingServer.close();
+        }
+      }, 120000);
+
+      it("execute-merge in delete mode commits the other project's cleanup under that project's allow policy when the cwd project has none", async () => {
+        const setup = await setUpTwoProjectsInOneSession({ repoA: undefined, repoB: "allow" });
+        try {
+          const merged = await deleteModeMerge(setup);
+
+          expect(merged.text).toContain("Consolidated 2 notes");
+          expect(merged.text).not.toContain("Git failure");
+          await expectCleanedAndCommitted(setup, setup.globalIds);
+        } finally {
+          await setup.session.close();
+          await setup.embeddingServer.close();
+        }
+      }, 120000);
+
+      it("prune-superseded asks for consent when the other project's policy asks, even if the cwd project allows", async () => {
+        const setup = await setUpTwoProjectsInOneSession({ repoA: "allow", repoB: undefined });
+        try {
+          await supersedeFirstGlobalNote(setup);
+          const expectUntouched = await snapshotUntouched(setup);
+
+          const blocked = await pruneSuperseded(setup);
+
+          expect(blocked.text).toContain("Protected branch check");
+          expect(blocked.text).toContain("`consolidate`");
+          await expectUntouched();
+        } finally {
+          await setup.session.close();
+          await setup.embeddingServer.close();
+        }
+      }, 120000);
+
+      it("prune-superseded commits the other project's cleanup under that project's allow policy when the cwd project has none", async () => {
+        const setup = await setUpTwoProjectsInOneSession({ repoA: undefined, repoB: "allow" });
+        try {
+          await supersedeFirstGlobalNote(setup);
+          const pruned = await pruneSuperseded(setup);
+
+          expect(pruned.text).toContain("Pruned 1 note(s)");
+          expect(pruned.text).not.toContain("Git failure");
+          const remaining = await readdir(path.join(setup.vaultDir, "notes"));
+          const prunedIds = setup.globalIds.filter((id) => !remaining.includes(`${id}.md`));
+          expect(prunedIds).toHaveLength(1);
+          await expectCleanedAndCommitted(setup, prunedIds);
+        } finally {
+          await setup.session.close();
+          await setup.embeddingServer.close();
+        }
+      }, 120000);
+    });
   });
 });
