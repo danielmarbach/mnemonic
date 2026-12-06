@@ -92,6 +92,8 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
       // Always sync main vault
       const mainVaultPath = ctx.vaultManager.main.storage.vaultPath;
       const mainResult = await ctx.vaultManager.main.git.sync();
+      // The pull may have replaced config.json.
+      ctx.configStore.invalidateCache();
       lines.push(...formatSyncResult(mainResult, "main vault", mainVaultPath));
       const mainBackfill = await backfillEmbeddingsAfterSync(
         ctx,
