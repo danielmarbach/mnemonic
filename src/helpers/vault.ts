@@ -4,7 +4,7 @@ import { mapWithConcurrency } from "../concurrency.js";
 import type { ServerContext } from "../server-context.js";
 import type { Vault } from "../vault.js";
 import type { PersistenceStatus } from "../structured-content.js";
-import { getOrBuildVaultNoteList } from "../cache.js";
+import { evictRecentSessionNotes, getOrBuildVaultNoteList } from "../cache.js";
 import { resolveProject } from "./project.js";
 import {
   formatCommitBody,
@@ -264,6 +264,7 @@ export async function moveNoteBetweenVaults(
   }
 
   await sourceVault.storage.deleteNote(note.id);
+  evictRecentSessionNotes([note.id]);
 
   const sourceVaultLabel = storageLabel(sourceVault);
   const targetVaultLabel = storageLabel(targetVault);
@@ -365,6 +366,7 @@ export async function removeRelationshipsToNoteIds(
   ctx: ServerContext,
   noteIds: string[],
 ): Promise<Map<Vault, string[]>> {
+  evictRecentSessionNotes(noteIds);
   const vaultChanges = new Map<Vault, string[]>();
 
   // Collect every (vault, note) pair first (each `listNotes` is itself bounded

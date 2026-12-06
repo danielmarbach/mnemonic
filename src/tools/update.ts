@@ -33,6 +33,7 @@ import {
   getRecentSessionNoteAccesses,
   getSessionCachedNote,
   getRecentSessionAccessNote,
+  refreshRecentSessionNote,
 } from "../cache.js";
 import { NOTE_LIFECYCLES, NOTE_ROLES, type Note } from "../storage.js";
 import { guardIdsAgainstDocumentSourceMutation } from "../mutation-guard.js";
@@ -534,6 +535,9 @@ export function registerUpdateTool(server: McpServer, ctx: ServerContext): void 
         persistence,
       };
 
+      if (updated.project) {
+        refreshRecentSessionNote(updated.project, vault.storage.vaultPath, updated);
+      }
       invalidateActiveProjectCache();
       const fieldText = changes.length > 0 ? `\nfields modified: ${changes.join(", ")}` : "";
       const warningsText =
