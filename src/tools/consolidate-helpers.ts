@@ -47,6 +47,7 @@ import {
   storageLabel,
   addVaultChange,
   attachedVaultErrorMessage,
+  findVaultsReferencingNoteIds,
   removeRelationshipsToNoteIds as removeRelationshipsToNoteIdsFromModule,
 } from "../helpers/vault.js";
 import { toProjectRef } from "../helpers/project.js";
@@ -521,7 +522,13 @@ export async function executeMerge(
   // Pre-check protected branches for vaults we are about to modify
   const declinedBranchConsent =
     requestCtx !== undefined && readProtectedBranchConsentState(requestCtx) === "denied";
-  const vaultsToCheck = new Set<Vault>([targetVault, ...sourceEntries.map((e) => e.vault)]);
+  const cleanupVaults =
+    consolidationMode === "delete" ? await findVaultsReferencingNoteIds(ctx, sourceIds) : [];
+  const vaultsToCheck = new Set<Vault>([
+    targetVault,
+    ...sourceEntries.map((e) => e.vault),
+    ...cleanupVaults,
+  ]);
   for (const vault of vaultsToCheck) {
     const protectedBranchCheck = await checkVaultProtectedBranch({
       ctx,
@@ -1350,12 +1357,8 @@ export async function pruneSuperseded(
     const entry = entryById.get(id);
     if (entry) mutableVaultsToCheck.add(entry.vault);
   }
-  for (const vault of ctx.vaultManager.allKnownVaultsMutable()) {
-    const notes = await vault.storage.listNotes();
-    const referencesPruned = notes.some((note) =>
-      (note.relatedTo ?? []).some((rel) => pruneable.has(rel.id)),
-    );
-    if (referencesPruned) mutableVaultsToCheck.add(vault);
+  for (const vault of await findVaultsReferencingNoteIds(ctx, pruneable)) {
+    mutableVaultsToCheck.add(vault);
   }
   for (const vault of mutableVaultsToCheck) {
     const check = await checkVaultProtectedBranch({

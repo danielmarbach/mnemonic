@@ -15,6 +15,7 @@ import {
   missingCwdHint,
 } from "../helpers/project.js";
 import { memoryId } from "../brands.js";
+import type { Vault } from "../vault.js";
 import {
   formatCommitBody,
   commitVaultWithProtection,
@@ -27,7 +28,9 @@ import {
   pushAfterMutation,
 } from "../helpers/persistence.js";
 import {
+  findVaultsReferencingNoteIds,
   removeRelationshipsToNoteIds,
+  resolveVaultProjectId,
   addVaultChange,
   storageLabel,
   attachedVaultErrorMessage,
@@ -105,21 +108,31 @@ export function registerForgetTool(server: McpServer, ctx: ServerContext): void 
 
         const { note, vault: noteVault } = found;
 
-        const protectedBranchCheck = await checkVaultProtectedBranch({
-          ctx,
-          vault: noteVault,
-          allowProtectedBranch,
-          toolName: "forget",
-          noteProjectId: note.project ?? undefined,
-        });
-        if (protectedBranchCheck.blocked) {
-          if (branchConsent === "denied") {
-            return {
-              content: [{ type: "text", text: protectedBranchCheck.message }],
-              isError: true,
-            };
+        // Relationship cleanup rewrites notes in every referencing vault, so each needs the consent check.
+        const noteProjectId = note.project ?? undefined;
+        const projectIdByVault = new Map<Vault, string | undefined>([[noteVault, noteProjectId]]);
+        for (const vault of await findVaultsReferencingNoteIds(ctx, [id])) {
+          if (!projectIdByVault.has(vault)) {
+            projectIdByVault.set(vault, await resolveVaultProjectId(ctx, vault, noteProjectId));
           }
-          return protectedBranchDecision(requestCtx, protectedBranchCheck);
+        }
+        for (const [vault, vaultProjectId] of projectIdByVault) {
+          const protectedBranchCheck = await checkVaultProtectedBranch({
+            ctx,
+            vault,
+            allowProtectedBranch,
+            toolName: "forget",
+            noteProjectId: vaultProjectId,
+          });
+          if (protectedBranchCheck.blocked) {
+            if (branchConsent === "denied") {
+              return {
+                content: [{ type: "text", text: protectedBranchCheck.message }],
+                isError: true,
+              };
+            }
+            return protectedBranchDecision(requestCtx, protectedBranchCheck);
+          }
         }
 
         const deleted = await noteVault.storage.deleteNote(memoryId(id));
@@ -162,7 +175,7 @@ export function registerForgetTool(server: McpServer, ctx: ServerContext): void 
             commitBody,
             allowProtectedBranch,
             toolName: "forget",
-            noteProjectId: note.project ?? undefined,
+            noteProjectId: projectIdByVault.get(v),
           });
           if (!retry) {
             retry = buildMutationRetryContract({
