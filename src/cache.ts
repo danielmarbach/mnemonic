@@ -96,6 +96,29 @@ export function invalidateActiveProjectCache(): void {
   }
 }
 
+// Recent accesses survive invalidation, so notes that left a vault must be dropped explicitly.
+export function evictRecentSessionNotes(noteIds: readonly string[]): void {
+  const cache = sessionCaches.activeProject;
+  if (!cache || noteIds.length === 0) return;
+  const evicted = new Set(noteIds);
+  cache.recentAccesses = cache.recentAccesses.filter((entry) => !evicted.has(entry.noteId));
+  for (const [key, note] of cache.recentNotesByKey) {
+    if (evicted.has(note.id)) {
+      cache.recentNotesByKey.delete(key);
+    }
+  }
+}
+
+// Only replaces an existing snapshot: an update is not an access.
+export function refreshRecentSessionNote(projectId: string, vaultPath: string, note: Note): void {
+  const cache = sessionCaches.activeProject;
+  if (!cache || cache.projectId !== projectId) return;
+  const key = `${vaultPath}::${note.id}`;
+  if (cache.recentNotesByKey.has(key)) {
+    cache.recentNotesByKey.set(key, note);
+  }
+}
+
 /**
  * Return the active project cache for the given projectId without triggering a build.
  * Returns undefined when no cache exists or the cached project is different.
