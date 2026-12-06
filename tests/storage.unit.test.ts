@@ -687,6 +687,44 @@ Body`;
         relatedTo: undefined,
       });
     });
+
+    it("ignores files whose name is not a valid note id when listing notes", async () => {
+      const now = new Date().toISOString() as ISO8601DateString;
+      await storage.writeNote({
+        id: "good-1" as MemoryId,
+        title: "Good",
+        content: "A real note.",
+        tags: [],
+        lifecycle: "permanent",
+        createdAt: now,
+        updatedAt: now,
+      });
+      const strayContent = "---\ntitle: Stray\n---\n\nNot a note.";
+      for (const stray of ["good-1 (conflicted copy).md", "._good-1.md", "notes.v2.md"]) {
+        await fs.writeFile(path.join(tempDir, "notes", stray), strayContent, "utf-8");
+      }
+
+      expect(await storage.listNoteIds()).toEqual(["good-1"]);
+      expect((await storage.listNotes()).map((note) => note.id)).toEqual(["good-1"]);
+      expect((await storage.listNotesMetadata()).map((note) => note.id)).toEqual(["good-1"]);
+    });
+
+    it("ignores staged files whose name is not a valid note id", async () => {
+      await storage.beginAtomicNotesWrite();
+      const stagedDirName = (await fs.readdir(tempDir)).find((entry) =>
+        entry.startsWith(".notes-staging-"),
+      );
+      if (!stagedDirName) throw new Error("staging directory was not created");
+      await fs.writeFile(
+        path.join(tempDir, stagedDirName, "staged copy.md"),
+        "---\ntitle: Stray\n---\n\nNot a note.",
+        "utf-8",
+      );
+
+      expect(await storage.listNoteIds()).toEqual([]);
+      expect(await storage.listNotes()).toEqual([]);
+      await storage.rollbackAtomicNotesWrite();
+    });
   });
 
   describe("Metadata-only reads", () => {
