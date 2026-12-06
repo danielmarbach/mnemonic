@@ -319,6 +319,80 @@ Body`;
       },
     );
 
+    it.each([
+      {
+        name: "no dates",
+        frontmatter: "title: Undated",
+        createdAt: "1970-01-01T00:00:00.000Z",
+        updatedAt: "1970-01-01T00:00:00.000Z",
+      },
+      {
+        name: "valid createdAt and no updatedAt",
+        frontmatter: "createdAt: 2026-01-01T00:00:00.000Z",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        name: "valid createdAt and garbage updatedAt",
+        frontmatter: "createdAt: 2026-01-01T00:00:00.000Z\nupdatedAt: not-a-date",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        name: "garbage dates",
+        frontmatter: "createdAt: yesterday\nupdatedAt: not-a-date",
+        createdAt: "1970-01-01T00:00:00.000Z",
+        updatedAt: "1970-01-01T00:00:00.000Z",
+      },
+      {
+        name: "valid updatedAt and no createdAt",
+        frontmatter: "updatedAt: 2026-02-01T00:00:00.000Z",
+        createdAt: "1970-01-01T00:00:00.000Z",
+        updatedAt: "2026-02-01T00:00:00.000Z",
+      },
+    ])(
+      "should derive the same dates on every read of a note with $name",
+      async ({ frontmatter, createdAt, updatedAt }) => {
+        const notesDir = path.join(tempDir, "notes");
+        await fs.writeFile(
+          path.join(notesDir, "undated-note.md"),
+          `---\n${frontmatter}\n---\n\nBody`,
+          "utf-8",
+        );
+        const id = "undated-note" as MemoryId;
+
+        const firstFull = await storage.readNote(id);
+        const firstMetadata = await storage.readNoteMetadata(id);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const secondFull = await storage.readNote(id);
+        const secondMetadata = await storage.readNoteMetadata(id);
+
+        for (const note of [firstFull, firstMetadata, secondFull, secondMetadata]) {
+          expect(note?.createdAt).toBe(createdAt);
+          expect(note?.updatedAt).toBe(updatedAt);
+        }
+      },
+    );
+
+    it("should not rewrite valid stored dates when a note is read and written back", async () => {
+      const notesDir = path.join(tempDir, "notes");
+      await fs.writeFile(
+        path.join(notesDir, "dated-note.md"),
+        `---\ntitle: Dated\ncreatedAt: "2026-01-01"\nupdatedAt: "2026-01-02T03:04:05+01:00"\n---\n\nBody`,
+        "utf-8",
+      );
+      const id = "dated-note" as MemoryId;
+
+      const note = await storage.readNote(id);
+      expect(note).not.toBeNull();
+      if (!note) return;
+      await storage.writeNote(note);
+
+      const reread = await storage.readNote(id);
+      expect(reread?.createdAt).toBe("2026-01-01");
+      expect(reread?.updatedAt).toBe("2026-01-02T03:04:05+01:00");
+    });
+
     it("should treat unsupported role, importance, and alwaysLoad values as absent", async () => {
       const notesDir = path.join(tempDir, "notes");
       const content = `---
