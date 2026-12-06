@@ -367,11 +367,109 @@ describe("normalizeProjectAttachments", () => {
     await writeConfig({
       schemaVersion: "1.2",
       projectAttachments: {
-        "proj-1": [{ projectSlug: "org/repo", localPath: "/path", vaultFolder: "  .custom  " }],
+        "proj-1": [
+          { projectSlug: "org/repo", localPath: "/path", vaultFolder: "  .mnemonic-custom  " },
+        ],
       },
     });
     const result = await readConfigAttachments();
-    expect((result["proj-1"]![0]! as MnemonicVaultAttachmentConfig).vaultFolder).toBe(".custom");
+    expect((result["proj-1"]![0]! as MnemonicVaultAttachmentConfig).vaultFolder).toBe(
+      ".mnemonic-custom",
+    );
+  });
+
+  describe("rejects attachment entries that could write outside the vault or attached repo", () => {
+    const baseEntry = { projectSlug: "org/repo", localPath: "/path/to/repo" };
+
+    async function loadEntries(
+      entries: Record<string, unknown>[],
+    ): Promise<ProjectAttachmentConfig[]> {
+      await writeConfig({ schemaVersion: "1.5", projectAttachments: { "proj-1": entries } });
+      return (await readConfigAttachments())["proj-1"] ?? [];
+    }
+
+    it.each(["../../../../outside_dir", "a/b", "..", ".", "/abs", "a\\b", "a\nb", ".hidden"])(
+      "drops an entry whose attachmentId %j is not a safe path segment",
+      async (attachmentId) => {
+        const result = await loadEntries([
+          { ...baseEntry, kind: "document-source", attachmentId },
+          { ...baseEntry, attachmentId },
+        ]);
+        expect(result).toEqual([]);
+      },
+    );
+
+    it("keeps uuid, legacy-derived and plain attachmentIds unchanged", async () => {
+      const ids = [
+        "2f1c1d0e-9b7a-4c53-8a67-0d3f6c1b9a11",
+        "legacy-0abc12",
+        "att-1",
+        "test-org/repo".replace("/", "-"),
+      ];
+      const result = await loadEntries(
+        ids.map((attachmentId, index) => ({
+          ...baseEntry,
+          projectSlug: `org/repo-${index}`,
+          attachmentId,
+        })),
+      );
+      expect(result.map((a) => a.attachmentId)).toEqual(ids);
+    });
+
+    it.each(["../victimdir", ".mnemonic/../../victimdir", "victimdir", ".mnemonic\nfoo", "/etc"])(
+      "drops a mnemonic-vault entry whose vaultFolder %j violates the add_attachment rule",
+      async (vaultFolder) => {
+        const result = await loadEntries([
+          { ...baseEntry, attachmentId: "att-1", vaultFolder, writable: true },
+        ]);
+        expect(result).toEqual([]);
+      },
+    );
+
+    it("keeps valid vaultFolder values and the default", async () => {
+      const result = await loadEntries([
+        { ...baseEntry, projectSlug: "org/a", attachmentId: "att-a", vaultFolder: ".mnemonic-lib" },
+        { ...baseEntry, projectSlug: "org/b", attachmentId: "att-b" },
+      ]);
+      expect(result.map((a) => (a as MnemonicVaultAttachmentConfig).vaultFolder)).toEqual([
+        ".mnemonic-lib",
+        ".mnemonic",
+      ]);
+    });
+
+    it.each([
+      { branch: "-x" },
+      { branch: "--upload-pack=evil" },
+      { pushBranch: "--force" },
+      { branch: "main\nother" },
+    ])("drops a mnemonic-vault entry with invalid branch fields %j", async (branchFields) => {
+      const result = await loadEntries([
+        { ...baseEntry, attachmentId: "att-1", writable: true, ...branchFields },
+      ]);
+      expect(result).toEqual([]);
+    });
+
+    it("keeps empty and slash-separated branch names", async () => {
+      const result = await loadEntries([
+        { ...baseEntry, projectSlug: "org/a", attachmentId: "att-a", branch: "" },
+        {
+          ...baseEntry,
+          projectSlug: "org/b",
+          attachmentId: "att-b",
+          branch: "feature/x",
+          pushBranch: "release/1.0",
+        },
+      ]);
+      expect(result).toHaveLength(2);
+    });
+
+    it("falls back to the repository root for a document-source root that escapes it", async () => {
+      const result = await loadEntries([
+        { ...baseEntry, kind: "document-source", attachmentId: "att-1", root: "../../etc" },
+      ]);
+      expect(result).toHaveLength(1);
+      expect((result[0] as { root: string }).root).toBe(".");
+    });
   });
 
   it("handles multiple projects with attachments", async () => {

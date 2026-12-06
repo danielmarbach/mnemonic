@@ -567,7 +567,7 @@ describe("MnemonicConfigStore legacy project ids", () => {
         "github-com-acme-myapp": [attachment("canonical-lib", "github-com-acme-lib", ".mnemonic")],
         "https-github-com-acme-myapp": [
           attachment("legacy-lib", "https-github-com-acme-lib", ".mnemonic"),
-          attachment("legacy-other-folder", "https-github-com-acme-lib", ".other"),
+          attachment("legacy-other-folder", "https-github-com-acme-lib", ".mnemonic-other"),
         ],
       },
     });

@@ -5,6 +5,7 @@ import {
   type ProjectAttachmentConfig,
 } from "../src/vault.js";
 import { Migrator } from "../src/migration.js";
+import { MnemonicConfigStore } from "../src/config.js";
 import {
   readVaultSchemaVersion,
   readVaultSchemaVersionForMigration,
@@ -768,6 +769,39 @@ describe("VaultManager", () => {
       const mnemonicDir = path.join(localPath, ".mnemonic", "notes");
       await fs.mkdir(mnemonicDir, { recursive: true });
     }
+
+    it("does not create directories outside the attached repo for a hostile vaultFolder in config.json", async () => {
+      await vaultManager.getOrCreateProjectVault(projectDir);
+      const attachedPath = path.join(tempDir, "attached-hostile-folder");
+      await setupAttachedVault(attachedPath);
+
+      await fs.writeFile(
+        path.join(mainVaultPath, "config.json"),
+        JSON.stringify({
+          schemaVersion: "1.5",
+          projectAttachments: {
+            "attach-project": [
+              {
+                kind: "mnemonic-vault",
+                attachmentId: "att-hostile",
+                projectSlug: "org/hostile",
+                localPath: attachedPath,
+                vaultFolder: "../victimdir",
+                writable: true,
+                branch: "main",
+              },
+            ],
+          },
+        }),
+      );
+      const configStore = new MnemonicConfigStore(mainVaultPath);
+      const attachments = await configStore.getProjectAttachments("attach-project");
+      vaultManager.setAttachmentConfigs("attach-project", attachments);
+      await vaultManager.loadAttachmentsForProject("attach-project");
+
+      expect(vaultManager.getAttachmentsForProject("attach-project")).toHaveLength(0);
+      await expect(fs.access(path.join(tempDir, "victimdir"))).rejects.toThrow();
+    });
 
     it("should have writable=false for project-attached provenance", async () => {
       await vaultManager.getOrCreateProjectVault(projectDir);
