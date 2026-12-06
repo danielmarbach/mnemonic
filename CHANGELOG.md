@@ -36,6 +36,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - Three or more simultaneous `recall`, `get` or `sync` calls on a document-source attachment no longer rebuild its index concurrently. The per-attachment lock let every waiter proceed at once after the first holder finished, so builds could overwrite and delete each other's chunk embeddings and publish generations out of order.
 - `sync` handles a pulled note rename, including the delete-and-add of similar text that `consolidate` produces. The old id was counted as pulled and never as deleted, the new id was missing from the result, and the old note's embedding was left behind. Deleted notes whose file name contains a space were dropped from the result.
 - `execute_migration` with a named migration no longer moves the vault's schema version past earlier migrations that are still pending. Running a later migration first marked the earlier ones as done, so they never ran and `list_migrations` reported nothing pending. The version now stays put, and a warning names the migrations to run first.
+- Attachment entries read from `config.json` are held to the rules `add_attachment` applies. An entry with a path-like `attachmentId`, a `vaultFolder` outside `.mnemonic*`, or an option-like branch name is ignored. A synced or hand-edited config could make `sync` and vault loading create and write files outside the vault and the attached repository.
 
 ## [1.0.0] - 2026-10-16
 

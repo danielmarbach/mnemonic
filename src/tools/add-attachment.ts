@@ -24,6 +24,7 @@ import {
 import { AddAttachmentResultSchema, type AddAttachmentResult } from "../structured-content.js";
 import { invalidateActiveProjectCache } from "../cache.js";
 import { attempt, attemptSync, getErrorMessage } from "../error-utils.js";
+import { isValidAttachmentVaultFolder, isValidDocumentRoot } from "../validation.js";
 import { expandHomePath, collapseHomePath } from "../paths.js";
 
 function generateAttachmentId(): string {
@@ -231,11 +232,7 @@ export function registerAddAttachmentTool(server: McpServer, ctx: ServerContext)
       if (effectiveKind === "document-source") {
         // Validate document-source fields
         const effectiveRoot = root?.trim() || ".";
-        if (
-          effectiveRoot.startsWith("/") ||
-          effectiveRoot.startsWith("..") ||
-          effectiveRoot.includes("..")
-        ) {
+        if (!isValidDocumentRoot(effectiveRoot)) {
           return {
             content: [
               {
@@ -291,7 +288,7 @@ export function registerAddAttachmentTool(server: McpServer, ctx: ServerContext)
       } else {
         // mnemonic-vault validation
         const folder = vaultFolder?.trim() || ".mnemonic";
-        if (folder.includes("..") || !folder.startsWith(".mnemonic")) {
+        if (!isValidAttachmentVaultFolder(folder)) {
           return {
             content: [
               {
