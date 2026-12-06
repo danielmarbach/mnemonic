@@ -231,6 +231,9 @@ export async function moveNoteBetweenVaults(
   const { note, vault: sourceVault } = found;
   const finalNote = noteToWrite ?? note;
   const embedding = await sourceVault.storage.readEmbedding(note.id);
+  const sourceProjectId = note.project ?? undefined;
+  const targetNoteProjectId =
+    targetVault.provenance === "project-local" ? (targetProjectId ?? note.project) : undefined;
 
   const preChecks = await Promise.all([
     checkVaultProtectedBranch({
@@ -238,15 +241,14 @@ export async function moveNoteBetweenVaults(
       vault: sourceVault,
       allowProtectedBranch,
       toolName: "move_memory",
-      noteProjectId: note.project ?? undefined,
+      noteProjectId: sourceProjectId,
     }),
     checkVaultProtectedBranch({
       ctx,
       vault: targetVault,
       allowProtectedBranch,
       toolName: "move_memory",
-      noteProjectId:
-        targetVault.provenance === "project-local" ? (targetProjectId ?? note.project) : undefined,
+      noteProjectId: targetNoteProjectId,
     }),
   ]);
 
@@ -282,6 +284,7 @@ export async function moveNoteBetweenVaults(
     commitBody: targetCommitBody,
     allowProtectedBranch,
     toolName: "move_memory",
+    noteProjectId: targetNoteProjectId,
   });
 
   const sourceCommitBody = formatCommitBody({
@@ -298,6 +301,7 @@ export async function moveNoteBetweenVaults(
     commitBody: sourceCommitBody,
     allowProtectedBranch,
     toolName: "move_memory",
+    noteProjectId: sourceProjectId,
   });
   const targetPush =
     targetCommit.status === "committed"
