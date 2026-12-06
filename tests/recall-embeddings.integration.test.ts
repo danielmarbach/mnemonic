@@ -110,6 +110,39 @@ This note has no embedding yet and should be found via recall.`,
     }
   }, 15000);
 
+  it("recall embeds a note without updatedAt once and treats it as current afterwards", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+    tempDirs.push(vaultDir);
+
+    await mkdir(path.join(vaultDir, "notes"), { recursive: true });
+    await writeFile(
+      path.join(vaultDir, "notes", "undated-recall-note.md"),
+      `---
+title: Undated recall note
+tags: [integration]
+lifecycle: permanent
+---
+
+This hand-written note has no updatedAt and should be embedded only once.`,
+      "utf-8",
+    );
+    const embeddingPath = path.join(vaultDir, "embeddings", "undated-recall-note.json");
+
+    const embeddingServer = await startFakeEmbeddingServer();
+
+    try {
+      await callLocalMcp(vaultDir, "recall", { query: "undated recall" }, embeddingServer.url);
+      const firstEmbedding = await readFile(embeddingPath, "utf-8");
+
+      await callLocalMcp(vaultDir, "recall", { query: "undated recall" }, embeddingServer.url);
+      const secondEmbedding = await readFile(embeddingPath, "utf-8");
+
+      expect(secondEmbedding).toBe(firstEmbedding);
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 30000);
+
   it("remember and recall work with an OpenAI-compatible embedding provider", async () => {
     const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
     tempDirs.push(vaultDir);
