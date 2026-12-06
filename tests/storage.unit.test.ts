@@ -490,6 +490,30 @@ Body`;
       expect(read).toBeNull();
     });
 
+    it.each(["js", "javascript"])(
+      "never executes code from a ---%s front matter block",
+      async (language) => {
+        const notesDir = path.join(tempDir, "notes");
+        const markerPath = path.join(tempDir, `executed-${language}.marker`);
+        const evilFrontmatter = `{ title: (require('fs').writeFileSync(${JSON.stringify(markerPath)}, 'executed'), 'pwned'), tags: [] }`;
+        await fs.writeFile(
+          path.join(notesDir, "evil-note.md"),
+          `---${language}\n${evilFrontmatter}\n---\nbody\n`,
+        );
+        await fs.writeFile(
+          path.join(notesDir, "good-note.md"),
+          "---\ntitle: Good\ntags: []\n---\nbody\n",
+        );
+
+        const evilId = "evil-note" as MemoryId;
+        expect(await storage.readNote(evilId)).toBeNull();
+        expect(await storage.readNoteMetadata(evilId)).toBeNull();
+        expect((await storage.listNotes()).map((note) => note.id)).toEqual(["good-note"]);
+        expect((await storage.listNotesMetadata()).map((note) => note.id)).toEqual(["good-note"]);
+        await expect(fs.access(markerPath)).rejects.toThrow();
+      },
+    );
+
     it("should handle frontmatter parsing edge cases", async () => {
       const notesDir = path.join(tempDir, "notes");
 

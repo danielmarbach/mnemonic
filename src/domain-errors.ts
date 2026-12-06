@@ -9,8 +9,8 @@ export class AtomicWriteInProgressError extends Error {
 }
 
 export class MalformedNoteError extends Error {
-  constructor(id: string) {
-    super(`Malformed note '${id}': missing frontmatter`);
+  constructor(id: string, reason = "missing frontmatter") {
+    super(`Malformed note '${id}': ${reason}`);
     this.name = "MalformedNoteError";
   }
 }

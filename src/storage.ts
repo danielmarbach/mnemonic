@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
-import matter from "gray-matter";
+import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import type { NoteProjection } from "./structured-content.js";
 import {
   validateEmbeddingRecord,
@@ -18,7 +18,7 @@ import type {
   MemoryId,
 } from "./brands.js";
 import { memoryId, isoDateString, isValidMemoryId } from "./brands.js";
-import { attempt } from "./error-utils.js";
+import { attempt, attemptSync, getErrorMessage } from "./error-utils.js";
 import { canonicalProjectId } from "./project.js";
 import { mapWithConcurrency } from "./concurrency.js";
 import {
@@ -370,7 +370,7 @@ export class Storage implements NoteStorage {
     if (note.memoryVersion !== undefined && note.memoryVersion > 0) {
       frontmatter["memoryVersion"] = note.memoryVersion;
     }
-    return matter.stringify(note.content, frontmatter);
+    return stringifyFrontmatter(note.content, frontmatter);
   }
 
   // ── Embeddings ─────────────────────────────────────────────────────────────
@@ -502,7 +502,11 @@ export class Storage implements NoteStorage {
       throw new MalformedNoteError(id);
     }
 
-    const parsed = matter(raw);
+    const frontmatter = attemptSync("storage:parseNote", () => parseFrontmatter(raw));
+    if (!frontmatter.ok) {
+      throw new MalformedNoteError(id, getErrorMessage(frontmatter.error));
+    }
+    const parsed = frontmatter.value;
     return {
       id,
       title: parsed.data["title"] ?? id,
