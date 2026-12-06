@@ -44,6 +44,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - `add_attachment` keeps the `attachmentId` when an attachment of the same kind is added again for the same repository. It generated a new id, which orphaned the stored chunk embeddings of a document-source attachment and broke existing `doc:` and `chunk:` handles.
 - `sync` and the automatic sync after a branch change wait for running mutating tool calls before they fetch, pull and push. A pull could rewrite a note between a tool reading it and writing it back, so the tool's commit silently reverted the pulled change. Embedding backfill and document indexing still run alongside other calls.
 - `consolidate` checks and commits each vault it cleans references from under that vault's own project policy. It used the policy of the project the call was made from, so a cleanup commit could land on another repository's protected branch without consent, or be blocked although that repository allowed it.
+- Embedding requests time out after 120 seconds, configurable with `EMBED_TIMEOUT_MS`. A provider that accepted a request and never answered held the tool call for about five minutes and, because mutating tool calls run one at a time, every later one behind it. The note is still stored and committed, and `sync` embeds it later.
 
 ## [1.0.0] - 2026-10-16
 
