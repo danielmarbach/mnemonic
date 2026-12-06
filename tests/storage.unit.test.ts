@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Storage, type Note, type EmbeddingRecord } from "../src/storage.js";
+import { GitOps } from "../src/git.js";
 import {
   validateRelatedTo,
   validateEmbeddingRecord,
@@ -10,6 +11,10 @@ import { canonicalProjectId, normalizeRemoteUrl } from "../src/project.js";
 import * as fs from "fs/promises";
 import * as path from "path";
 import os from "os";
+import { execFile } from "child_process";
+import { promisify } from "util";
+
+const execFileAsync = promisify(execFile);
 
 // Shared byte counter populated by the fs/promises mock below, so a test can
 // assert how many bytes a read path actually consumes (e.g. metadata reads must
@@ -323,42 +328,44 @@ Body`;
       {
         name: "no dates",
         frontmatter: "title: Undated",
-        createdAt: "1970-01-01T00:00:00.000Z",
-        updatedAt: "1970-01-01T00:00:00.000Z",
+        createdAt: "file-created",
+        updatedAt: "file-modified",
       },
       {
         name: "valid createdAt and no updatedAt",
         frontmatter: "createdAt: 2026-01-01T00:00:00.000Z",
         createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "file-modified",
       },
       {
         name: "valid createdAt and garbage updatedAt",
         frontmatter: "createdAt: 2026-01-01T00:00:00.000Z\nupdatedAt: not-a-date",
         createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "file-modified",
       },
       {
         name: "garbage dates",
         frontmatter: "createdAt: yesterday\nupdatedAt: not-a-date",
-        createdAt: "1970-01-01T00:00:00.000Z",
-        updatedAt: "1970-01-01T00:00:00.000Z",
+        createdAt: "file-created",
+        updatedAt: "file-modified",
       },
       {
         name: "valid updatedAt and no createdAt",
         frontmatter: "updatedAt: 2026-02-01T00:00:00.000Z",
-        createdAt: "1970-01-01T00:00:00.000Z",
+        createdAt: "2026-02-01T00:00:00.000Z",
         updatedAt: "2026-02-01T00:00:00.000Z",
       },
     ])(
       "should derive the same dates on every read of a note with $name",
       async ({ frontmatter, createdAt, updatedAt }) => {
         const notesDir = path.join(tempDir, "notes");
-        await fs.writeFile(
-          path.join(notesDir, "undated-note.md"),
-          `---\n${frontmatter}\n---\n\nBody`,
-          "utf-8",
-        );
+        const notePath = path.join(notesDir, "undated-note.md");
+        await fs.writeFile(notePath, `---\n${frontmatter}\n---\n\nBody`, "utf-8");
+        const stats = await fs.stat(notePath);
+        const fileDates: Record<string, string> = {
+          "file-created": (stats.birthtimeMs > 0 ? stats.birthtime : stats.mtime).toISOString(),
+          "file-modified": stats.mtime.toISOString(),
+        };
         const id = "undated-note" as MemoryId;
 
         const firstFull = await storage.readNote(id);
@@ -368,11 +375,52 @@ Body`;
         const secondMetadata = await storage.readNoteMetadata(id);
 
         for (const note of [firstFull, firstMetadata, secondFull, secondMetadata]) {
-          expect(note?.createdAt).toBe(createdAt);
-          expect(note?.updatedAt).toBe(updatedAt);
+          expect(note?.createdAt).toBe(fileDates[createdAt] ?? createdAt);
+          expect(note?.updatedAt).toBe(fileDates[updatedAt] ?? updatedAt);
         }
       },
     );
+
+    it("should never infer an updatedAt earlier than a stored createdAt", async () => {
+      await fs.writeFile(
+        path.join(tempDir, "notes", "future-created.md"),
+        "---\ncreatedAt: 2999-01-01T00:00:00.000Z\n---\n\nBody",
+        "utf-8",
+      );
+
+      const note = await storage.readNote("future-created" as MemoryId);
+
+      expect(note?.createdAt).toBe("2999-01-01T00:00:00.000Z");
+      expect(note?.updatedAt).toBe("2999-01-01T00:00:00.000Z");
+    });
+
+    it("should never infer a createdAt later than a stored updatedAt", async () => {
+      await fs.writeFile(
+        path.join(tempDir, "notes", "early-updated.md"),
+        "---\nupdatedAt: 1999-01-01T00:00:00.000Z\n---\n\nBody",
+        "utf-8",
+      );
+
+      const note = await storage.readNote("early-updated" as MemoryId);
+
+      expect(note?.createdAt).toBe("1999-01-01T00:00:00.000Z");
+      expect(note?.updatedAt).toBe("1999-01-01T00:00:00.000Z");
+    });
+
+    it("should infer new dates when an undated note file changes", async () => {
+      const notePath = path.join(tempDir, "notes", "changing-note.md");
+      await fs.writeFile(notePath, "---\ntitle: Changing\n---\n\nBody", "utf-8");
+      const id = "changing-note" as MemoryId;
+      const before = await storage.readNote(id);
+
+      const later = new Date(Date.now() + 60_000);
+      await fs.writeFile(notePath, "---\ntitle: Changing\n---\n\nBody, edited", "utf-8");
+      await fs.utimes(notePath, later, later);
+      const after = await storage.readNote(id);
+
+      expect(after?.updatedAt).toBe(later.toISOString());
+      expect(after?.updatedAt).not.toBe(before?.updatedAt);
+    });
 
     it("should not rewrite valid stored dates when a note is read and written back", async () => {
       const notesDir = path.join(tempDir, "notes");
@@ -1022,6 +1070,153 @@ Body`;
 
       expect(global).toHaveLength(1);
       expect(global[0]!.id).toBe("meta-global");
+    });
+  });
+
+  describe("Undated note dates inferred from git history", () => {
+    const id = "history-note" as MemoryId;
+
+    async function git(env: Record<string, string>, ...args: string[]): Promise<void> {
+      await execFileAsync("git", args, { cwd: tempDir, env: { ...process.env, ...env } });
+    }
+
+    async function commitNote(authoredAt: string, committedAt: string): Promise<void> {
+      await git({}, "add", "notes");
+      await git(
+        { GIT_AUTHOR_DATE: authoredAt, GIT_COMMITTER_DATE: committedAt },
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Test User",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "note",
+      );
+    }
+
+    async function createGitBackedStorage(): Promise<{ storage: Storage; lookups: () => number }> {
+      await git({}, "init");
+      const gitOps = new GitOps(tempDir);
+      await gitOps.init();
+      let lookupCount = 0;
+      const gitBacked = new Storage(tempDir, undefined, async (noteId) => {
+        lookupCount += 1;
+        const history = await gitOps.getNoteHistoryDates(`notes/${noteId}.md`);
+        return (
+          history && { createdAt: history.firstAuthoredAt, updatedAt: history.lastCommittedAt }
+        );
+      });
+      return { storage: gitBacked, lookups: () => lookupCount };
+    }
+
+    it("should use the first commit's author date and the last commit's committer date", async () => {
+      const { storage: gitBacked, lookups } = await createGitBackedStorage();
+      const notePath = path.join(tempDir, "notes", `${id}.md`);
+      await fs.writeFile(notePath, "---\ntitle: History\n---\n\nFirst body", "utf-8");
+      await commitNote("2024-01-01T10:00:00Z", "2024-01-02T10:00:00Z");
+      await fs.writeFile(notePath, "---\ntitle: History\n---\n\nSecond body", "utf-8");
+      await commitNote("2024-03-01T10:00:00Z", "2024-03-02T10:00:00Z");
+
+      const reads = [
+        await gitBacked.readNote(id),
+        await gitBacked.readNoteMetadata(id),
+        await gitBacked.readNote(id),
+        (await gitBacked.listNotesMetadata()).find((note) => note.id === id),
+      ];
+
+      for (const note of reads) {
+        expect(note?.createdAt).toBe("2024-01-01T10:00:00.000Z");
+        expect(note?.updatedAt).toBe("2024-03-02T10:00:00.000Z");
+      }
+      expect(lookups()).toBe(1);
+    });
+
+    it("should look the dates up again after the note file changes", async () => {
+      const { storage: gitBacked, lookups } = await createGitBackedStorage();
+      const notePath = path.join(tempDir, "notes", `${id}.md`);
+      await fs.writeFile(notePath, "---\ntitle: History\n---\n\nFirst body", "utf-8");
+      await commitNote("2024-01-01T10:00:00Z", "2024-01-01T10:00:00Z");
+      await gitBacked.readNote(id);
+
+      await fs.writeFile(notePath, "---\ntitle: History\n---\n\nSecond body", "utf-8");
+      await commitNote("2024-05-01T10:00:00Z", "2024-05-01T10:00:00Z");
+      const note = await gitBacked.readNote(id);
+
+      expect(note?.updatedAt).toBe("2024-05-01T10:00:00.000Z");
+      expect(lookups()).toBe(2);
+    });
+
+    it("should give a staged copy the dates of the note it replaces", async () => {
+      const { storage: gitBacked, lookups } = await createGitBackedStorage();
+      await fs.writeFile(
+        path.join(tempDir, "notes", `${id}.md`),
+        "---\ntitle: History\n---\n\nBody",
+        "utf-8",
+      );
+      await commitNote("2024-01-01T10:00:00Z", "2024-02-01T10:00:00Z");
+
+      await gitBacked.beginAtomicNotesWrite();
+      const original = await gitBacked.readNote(id);
+      expect(original).not.toBeNull();
+      if (!original) return;
+      await gitBacked.writeNote(original);
+      const staged = await gitBacked.readNote(id);
+      await gitBacked.commitAtomicNotesWrite();
+      const committed = await gitBacked.readNote(id);
+
+      expect(original.createdAt).toBe("2024-01-01T10:00:00.000Z");
+      expect(original.updatedAt).toBe("2024-02-01T10:00:00.000Z");
+      expect(staged).toEqual(original);
+      expect(committed).toEqual(original);
+      expect(lookups()).toBe(1);
+    });
+
+    it("should keep a valid stored date and infer only the missing one", async () => {
+      const { storage: gitBacked } = await createGitBackedStorage();
+      await fs.writeFile(
+        path.join(tempDir, "notes", `${id}.md`),
+        "---\ntitle: History\ncreatedAt: 2023-06-01T00:00:00.000Z\n---\n\nBody",
+        "utf-8",
+      );
+      await commitNote("2024-01-01T10:00:00Z", "2024-02-01T10:00:00Z");
+
+      const note = await gitBacked.readNote(id);
+
+      expect(note?.createdAt).toBe("2023-06-01T00:00:00.000Z");
+      expect(note?.updatedAt).toBe("2024-02-01T10:00:00.000Z");
+    });
+
+    it("should not look anything up for a fully dated note", async () => {
+      const { storage: gitBacked, lookups } = await createGitBackedStorage();
+      await fs.writeFile(
+        path.join(tempDir, "notes", `${id}.md`),
+        "---\ntitle: History\ncreatedAt: 2023-06-01T00:00:00.000Z\nupdatedAt: 2023-07-01T00:00:00.000Z\n---\n\nBody",
+        "utf-8",
+      );
+      await commitNote("2024-01-01T10:00:00Z", "2024-02-01T10:00:00Z");
+
+      await gitBacked.readNote(id);
+      await gitBacked.readNoteMetadata(id);
+      await gitBacked.listNotes();
+      await gitBacked.listNotesMetadata();
+
+      expect(lookups()).toBe(0);
+    });
+
+    it("should fall back to file timestamps for a note with no git history", async () => {
+      const { storage: gitBacked, lookups } = await createGitBackedStorage();
+      const notePath = path.join(tempDir, "notes", `${id}.md`);
+      await fs.writeFile(notePath, "---\ntitle: Untracked\n---\n\nBody", "utf-8");
+      const stats = await fs.stat(notePath);
+
+      const first = await gitBacked.readNote(id);
+      const second = await gitBacked.readNote(id);
+
+      expect(first?.updatedAt).toBe(stats.mtime.toISOString());
+      expect(second).toEqual(first);
+      expect(lookups()).toBe(1);
     });
   });
 
