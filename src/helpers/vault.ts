@@ -268,57 +268,74 @@ export async function moveNoteBetweenVaults(
   const sourceVaultLabel = storageLabel(sourceVault);
   const targetVaultLabel = storageLabel(targetVault);
 
-  const targetCommitBody = formatCommitBody({
-    summary: `Moved from ${sourceVaultLabel} to ${targetVaultLabel}`,
-    noteId: finalNote.id,
-    noteTitle: finalNote.title,
-    projectName: finalNote.projectName,
-  });
-  const targetCommitMessage = `move: ${finalNote.title}`;
-  const targetCommitFiles = [ctx.vaultManager.noteRelPath(targetVault, finalNote.id)];
+  const targetAttempt = {
+    vault: targetVault,
+    commitMessage: `move: ${finalNote.title}`,
+    commitBody: formatCommitBody({
+      summary: `Moved from ${sourceVaultLabel} to ${targetVaultLabel}`,
+      noteId: finalNote.id,
+      noteTitle: finalNote.title,
+      projectName: finalNote.projectName,
+    }),
+    files: [ctx.vaultManager.noteRelPath(targetVault, finalNote.id)],
+  };
   const targetCommit = await commitVaultWithProtection({
     ctx,
     vault: targetVault,
-    commitMessage: targetCommitMessage,
-    files: targetCommitFiles,
-    commitBody: targetCommitBody,
+    commitMessage: targetAttempt.commitMessage,
+    files: targetAttempt.files,
+    commitBody: targetAttempt.commitBody,
     allowProtectedBranch,
     toolName: "move_memory",
     noteProjectId: targetNoteProjectId,
   });
 
-  const sourceCommitBody = formatCommitBody({
-    summary: `Moved to ${targetVaultLabel}`,
-    noteId: finalNote.id,
-    noteTitle: finalNote.title,
-    projectName: finalNote.projectName,
-  });
-  await commitVaultWithProtection({
-    ctx,
+  const sourceAttempt = {
     vault: sourceVault,
     commitMessage: `move: ${finalNote.title}`,
+    commitBody: formatCommitBody({
+      summary: `Moved to ${targetVaultLabel}`,
+      noteId: finalNote.id,
+      noteTitle: finalNote.title,
+      projectName: finalNote.projectName,
+    }),
     files: [ctx.vaultManager.noteRelPath(sourceVault, finalNote.id)],
-    commitBody: sourceCommitBody,
+  };
+  const sourceCommit = await commitVaultWithProtection({
+    ctx,
+    vault: sourceVault,
+    commitMessage: sourceAttempt.commitMessage,
+    files: sourceAttempt.files,
+    commitBody: sourceAttempt.commitBody,
     allowProtectedBranch,
     toolName: "move_memory",
     noteProjectId: sourceProjectId,
   });
+
   const targetPush =
     targetCommit.status === "committed"
       ? await pushAfterMutation(ctx, targetVault)
       : { status: "skipped" as const, reason: "commit-failed" as const };
-  const retry = buildMutationRetryContract({
-    commit: targetCommit,
-    commitMessage: targetCommitMessage,
-    commitBody: targetCommitBody,
-    files: targetCommitFiles,
-    cwd,
-    vault: targetVault,
-    mutationApplied: true,
-  });
-  if (sourceVault !== targetVault) {
+  if (sourceVault !== targetVault && sourceCommit.status === "committed") {
     await pushAfterMutation(ctx, sourceVault);
   }
+
+  const sourceCommitFailed = targetCommit.status !== "failed" && sourceCommit.status === "failed";
+  const reported = sourceCommitFailed
+    ? { ...sourceAttempt, commit: sourceCommit }
+    : { ...targetAttempt, commit: targetCommit };
+  const reportedPush = sourceCommitFailed
+    ? { status: "skipped" as const, reason: "commit-failed" as const }
+    : targetPush;
+  const retry = buildMutationRetryContract({
+    commit: reported.commit,
+    commitMessage: reported.commitMessage,
+    commitBody: reported.commitBody,
+    files: reported.files,
+    cwd,
+    vault: reported.vault,
+    mutationApplied: true,
+  });
 
   return {
     note: finalNote,
@@ -328,10 +345,10 @@ export async function moveNoteBetweenVaults(
       embedding: embedding
         ? { status: "written" }
         : { status: "skipped", reason: "no-source-embedding" },
-      commit: targetCommit,
-      push: targetPush,
-      commitMessage: targetCommitMessage,
-      commitBody: targetCommitBody,
+      commit: reported.commit,
+      push: reportedPush,
+      commitMessage: reported.commitMessage,
+      commitBody: reported.commitBody,
       retry,
     }),
   };
