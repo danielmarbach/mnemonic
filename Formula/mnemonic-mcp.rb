@@ -1,8 +1,8 @@
 class MnemonicMcp < Formula
   desc "Local MCP memory server backed by markdown + JSON files, synced via git"
   homepage "https://github.com/danielmarbach/mnemonic"
-  url "https://registry.npmjs.org/@danielmarbach/mnemonic-mcp/-/mnemonic-mcp-1.0.0.tgz"
-  sha256 "6406130b9f8199c5cab7c2b1f7702a62eed582accaa81fb1315837ff01dc64ad"
+  url "https://registry.npmjs.org/@danielmarbach/mnemonic-mcp/-/mnemonic-mcp-1.1.0.tgz"
+  sha256 "8953e50678ab533b8386d1ffa28be4dd4a78b4ace3de2b5fe74dfa0de84dfa23"
   license "Apache-2.0"
 
   depends_on "node"
