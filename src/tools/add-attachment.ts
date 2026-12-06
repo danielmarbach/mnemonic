@@ -212,6 +212,7 @@ export function registerAddAttachmentTool(server: McpServer, ctx: ServerContext)
       const maxAttachments = await ctx.configStore.getMaxAttachmentsPerProject();
       const currentAttachments = await ctx.configStore.getProjectAttachments(project.id);
       const existingIndex = currentAttachments.findIndex((a) => a.projectSlug === slug);
+      const existingAttachment = currentAttachments[existingIndex];
       if (existingIndex === -1 && currentAttachments.length >= maxAttachments) {
         return {
           content: [
@@ -225,7 +226,10 @@ export function registerAddAttachmentTool(server: McpServer, ctx: ServerContext)
       }
 
       const now = new Date().toISOString();
-      const attachmentId = generateAttachmentId();
+      const attachmentId =
+        existingAttachment?.kind === effectiveKind
+          ? existingAttachment.attachmentId
+          : generateAttachmentId();
 
       let config: ProjectAttachmentConfig;
 
