@@ -122,3 +122,18 @@ export function validateNoteProjection(raw: unknown): NoteProjection | null {
   );
   return null;
 }
+
+const SAFE_ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** Attachment ids become directory names, so only a single plain path segment is allowed. */
+export function isSafeAttachmentId(attachmentId: string): boolean {
+  return SAFE_ATTACHMENT_ID_PATTERN.test(attachmentId);
+}
+
+export function isValidAttachmentVaultFolder(folder: string): boolean {
+  return !folder.includes("..") && folder.startsWith(".mnemonic") && !/\p{Cc}/u.test(folder);
+}
+
+export function isValidDocumentRoot(root: string): boolean {
+  return !root.startsWith("/") && !root.includes("..");
+}
