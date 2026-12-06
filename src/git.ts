@@ -3,6 +3,7 @@ import { debugLog } from "./error-utils.js";
 import { access } from "fs/promises";
 import path from "path";
 import { simpleGit, SimpleGit } from "simple-git";
+import { isoDateString, type ISO8601DateString } from "./brands.js";
 import { GitLockRetriesExhaustedError } from "./domain-errors.js";
 import { runExclusive } from "./concurrency.js";
 
@@ -38,6 +39,13 @@ export interface LastCommit {
   hash: string;
   message: string;
   timestamp: string;
+}
+
+export interface NoteHistoryDates {
+  /** Author date of the oldest commit that touched the file. */
+  firstAuthoredAt: ISO8601DateString;
+  /** Committer date of the newest commit that touched the file. */
+  lastCommittedAt: ISO8601DateString;
 }
 
 export interface CommitStats {
@@ -424,6 +432,32 @@ export class GitOps {
       };
     } catch (err) {
       debugLog("git:last-commit", `failed: ${getErrorMessage(err)}`);
+      return null;
+    }
+  }
+
+  /** Null when the file has no git history or the repo is unavailable. */
+  async getNoteHistoryDates(filePath: string): Promise<NoteHistoryDates | null> {
+    if (!this.enabled) return null;
+    try {
+      const output = await this.git.raw(["log", "--follow", "--format=%aI%x09%cI", "--", filePath]);
+      const entries = output
+        .split("\n")
+        .map((line) => line.trim().split("\t"))
+        .flatMap(([authoredAt, committedAt]) => {
+          const authored = Date.parse(authoredAt ?? "");
+          const committed = Date.parse(committedAt ?? "");
+          return Number.isNaN(authored) || Number.isNaN(committed) ? [] : [{ authored, committed }];
+        });
+      const newest = entries[0];
+      const oldest = entries[entries.length - 1];
+      if (!newest || !oldest) return null;
+      return {
+        firstAuthoredAt: isoDateString(new Date(oldest.authored).toISOString()),
+        lastCommittedAt: isoDateString(new Date(newest.committed).toISOString()),
+      };
+    } catch (err) {
+      debugLog("git:note-history-dates", `failed: ${getErrorMessage(err)}`);
       return null;
     }
   }
