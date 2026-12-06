@@ -17,7 +17,7 @@ import type {
   ISO8601DateString,
   MemoryId,
 } from "./brands.js";
-import { memoryId, isoDateString, isValidMemoryId } from "./brands.js";
+import { memoryId, isoDateString, isValidIsoDateString, isValidMemoryId } from "./brands.js";
 import { attempt, attemptSync, getErrorMessage } from "./error-utils.js";
 import { canonicalProjectId } from "./project.js";
 import { mapWithConcurrency } from "./concurrency.js";
@@ -499,6 +499,7 @@ export class Storage implements NoteStorage {
       throw new MalformedNoteError(id, getErrorMessage(frontmatter.error));
     }
     const parsed = frontmatter.value;
+    const createdAt = toValidIsoString(parsed.data["createdAt"]) ?? MISSING_DATE_FALLBACK;
     return {
       id,
       title: scalarToString(parsed.data["title"]) ?? id,
@@ -515,8 +516,8 @@ export class Storage implements NoteStorage {
       projectName:
         typeof parsed.data["projectName"] === "string" ? parsed.data["projectName"] : undefined,
       relatedTo: validateRelatedTo(parsed.data["relatedTo"]),
-      createdAt: toIsoString(parsed.data["createdAt"]),
-      updatedAt: toIsoString(parsed.data["updatedAt"]),
+      createdAt,
+      updatedAt: toValidIsoString(parsed.data["updatedAt"]) ?? createdAt,
       memoryVersion: normalizeMemoryVersion(parsed.data["memoryVersion"]),
     };
   }
@@ -664,8 +665,12 @@ function validateNoteId(id: string): void {
   }
 }
 
-function toIsoString(value: unknown): ISO8601DateString {
-  if (value instanceof Date) return isoDateString(value.toISOString());
-  if (typeof value === "string" && value) return isoDateString(value);
-  return isoDateString(new Date().toISOString());
+// Fixed (not "now") so a note with no usable dates parses identically on every read.
+const MISSING_DATE_FALLBACK = isoDateString(new Date(0).toISOString());
+
+function toValidIsoString(value: unknown): ISO8601DateString | undefined {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : isoDateString(value.toISOString());
+  }
+  return typeof value === "string" && isValidIsoDateString(value) ? value : undefined;
 }
