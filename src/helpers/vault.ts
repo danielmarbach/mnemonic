@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Note, NoteMetadata, NoteLifecycle, NoteRole } from "../storage.js";
 import { hasNoteContent } from "../storage.js";
 import { mapWithConcurrency } from "../concurrency.js";
@@ -361,6 +362,33 @@ export async function moveNoteBetweenVaults(
  * `writeNote` calls in flight instead of one per stale relationship.
  */
 const RELATIONSHIP_CLEANUP_CONCURRENCY = 32;
+
+/** Every mutable vault whose notes `removeRelationshipsToNoteIds` would rewrite for these ids. */
+export async function findVaultsReferencingNoteIds(
+  ctx: ServerContext,
+  noteIds: Iterable<string>,
+): Promise<Vault[]> {
+  const ids = new Set(noteIds);
+  const referencing: Vault[] = [];
+  for (const vault of ctx.vaultManager.allKnownVaultsMutable()) {
+    const notes = await vault.storage.listNotes();
+    if (notes.some((note) => filterRelationships(note.relatedTo, ids) !== note.relatedTo)) {
+      referencing.push(vault);
+    }
+  }
+  return referencing;
+}
+
+/** The project id `commitVaultWithProtection` must use for this vault, so pre-check and commit agree. */
+export async function resolveVaultProjectId(
+  ctx: ServerContext,
+  vault: Vault,
+  fallbackProjectId: string | undefined,
+): Promise<string | undefined> {
+  if (vault.provenance !== "project-local") return fallbackProjectId;
+  const project = await resolveProject(ctx, path.resolve(vault.storage.vaultPath, ".."));
+  return project?.id ?? fallbackProjectId;
+}
 
 export async function removeRelationshipsToNoteIds(
   ctx: ServerContext,

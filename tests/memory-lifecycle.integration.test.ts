@@ -2345,6 +2345,246 @@ describe("memory-lifecycle", () => {
         await embeddingServer.close();
       }
     }, 120000);
+
+    describe("relationship cleanup in vaults other than the deleted note's vault", () => {
+      async function relateProjectToGlobal(
+        setup: Awaited<ReturnType<typeof setUpAllowedProtectedBranchProject>>,
+        projectId: string,
+        globalId: string,
+      ) {
+        const related = await callLocalMcpResponse(
+          setup.vaultDir,
+          "relate",
+          {
+            fromId: projectId,
+            toId: globalId,
+            type: "related-to",
+            bidirectional: false,
+            cwd: setup.repoDir,
+            allowProtectedBranch: true,
+          },
+          setup.options,
+        );
+        expect(related.text).not.toContain("Git failure");
+        expect(await gitStatus(setup.repoDir)).toBe("");
+      }
+
+      async function askBeforeCommittingOnProtectedBranch(
+        setup: Awaited<ReturnType<typeof setUpAllowedProtectedBranchProject>>,
+      ) {
+        const setAsk = await callLocalMcpResponse(
+          setup.vaultDir,
+          "set_project_memory_policy",
+          { cwd: setup.repoDir, protectedBranchBehavior: "ask" },
+          setup.options,
+        );
+        expect(setAsk.text).toContain("protectedBranchBehavior=ask");
+      }
+
+      it("forget asks for consent before cleaning a project vault on a protected branch and mutates nothing", async () => {
+        const setup = await setUpAllowedProtectedBranchProject();
+        const { vaultDir, repoDir, embeddingServer, options, remember } = setup;
+
+        try {
+          const projectId = await remember("Cleanup consent project note", "project");
+          const globalId = await remember("Cleanup consent global note", "global");
+          await relateProjectToGlobal(setup, projectId, globalId);
+          await askBeforeCommittingOnProtectedBranch(setup);
+
+          const projectNotePath = path.join(repoDir, ".mnemonic", "notes", `${projectId}.md`);
+          const globalNotePath = path.join(vaultDir, "notes", `${globalId}.md`);
+          const projectNoteBefore = await readFile(projectNotePath, "utf-8");
+          const globalNoteBefore = await readFile(globalNotePath, "utf-8");
+          expect(projectNoteBefore).toContain(globalId);
+
+          const blocked = await callLocalMcpResponse(
+            vaultDir,
+            "forget",
+            { id: globalId, cwd: repoDir },
+            options,
+          );
+
+          expect(blocked.text).toContain("Protected branch check");
+          expect(blocked.text).toContain("`forget`");
+          expect(blocked.text).not.toContain("Forgotten");
+          await expect(readFile(projectNotePath, "utf-8")).resolves.toBe(projectNoteBefore);
+          await expect(readFile(globalNotePath, "utf-8")).resolves.toBe(globalNoteBefore);
+          expect(await gitStatus(repoDir)).toBe("");
+          expect(await gitStatus(vaultDir, "notes")).toBe("");
+        } finally {
+          await embeddingServer.close();
+        }
+      }, 120000);
+
+      it("forget with a one-time override deletes the note and commits the cleanup in the project vault", async () => {
+        const setup = await setUpAllowedProtectedBranchProject();
+        const { vaultDir, repoDir, embeddingServer, options, remember } = setup;
+
+        try {
+          const projectId = await remember("Cleanup override project note", "project");
+          const globalId = await remember("Cleanup override global note", "global");
+          await relateProjectToGlobal(setup, projectId, globalId);
+          await askBeforeCommittingOnProtectedBranch(setup);
+
+          const forgotten = await callLocalMcpResponse(
+            vaultDir,
+            "forget",
+            { id: globalId, cwd: repoDir, allowProtectedBranch: true },
+            options,
+          );
+
+          expect(forgotten.text).toContain(`Forgotten '${globalId}'`);
+          expect(forgotten.text).not.toContain("Git failure");
+          await expect(stat(path.join(vaultDir, "notes", `${globalId}.md`))).rejects.toThrow();
+          const projectNote = await readFile(
+            path.join(repoDir, ".mnemonic", "notes", `${projectId}.md`),
+            "utf-8",
+          );
+          expect(projectNote).not.toContain(globalId);
+          expect(await gitStatus(repoDir)).toBe("");
+          expect(await gitStatus(vaultDir, "notes")).toBe("");
+          expect((await gitSubjects(repoDir))[0]).toBe("forget: Cleanup override global note");
+        } finally {
+          await embeddingServer.close();
+        }
+      }, 120000);
+
+      it("forget commits the cleanup in the project vault under that project's allow policy when the forgotten note has no project", async () => {
+        const setup = await setUpAllowedProtectedBranchProject();
+        const { vaultDir, repoDir, embeddingServer, options, remember } = setup;
+
+        try {
+          const projectId = await remember("Cleanup policy project note", "project");
+          const globalId = await remember("Cleanup policy global note", "global");
+          await relateProjectToGlobal(setup, projectId, globalId);
+
+          const forgotten = await callLocalMcpResponse(
+            vaultDir,
+            "forget",
+            { id: globalId, cwd: repoDir },
+            options,
+          );
+
+          expect(forgotten.text).toContain(`Forgotten '${globalId}'`);
+          expect(forgotten.text).not.toContain("Git failure");
+          expect(await gitStatus(repoDir)).toBe("");
+          expect(await gitStatus(vaultDir, "notes")).toBe("");
+          expect((await gitSubjects(repoDir))[0]).toBe("forget: Cleanup policy global note");
+        } finally {
+          await embeddingServer.close();
+        }
+      }, 120000);
+
+      async function setUpDeleteModeMergeIntoGlobalTarget() {
+        const setup = await setUpAllowedProtectedBranchProject();
+        const { remember } = setup;
+        const targetId = await remember("Cleanup merge target", "global");
+        const sourceAId = await remember("Cleanup merge source A", "global");
+        const sourceBId = await remember("Cleanup merge source B", "global");
+        const projectId = await remember("Cleanup merge project note", "project");
+        for (const sourceId of [sourceAId, sourceBId]) {
+          const supersedes = await callLocalMcpResponse(
+            setup.vaultDir,
+            "relate",
+            {
+              fromId: targetId,
+              toId: sourceId,
+              type: "supersedes",
+              bidirectional: false,
+              cwd: setup.repoDir,
+            },
+            setup.options,
+          );
+          expect(supersedes.text).not.toContain("Git failure");
+        }
+        await relateProjectToGlobal(setup, projectId, sourceAId);
+        return { setup, sourceAId, sourceBId, projectId };
+      }
+
+      it("execute-merge in delete mode asks for consent before cleaning a project vault it does not merge into and mutates nothing", async () => {
+        const { setup, sourceAId, sourceBId, projectId } =
+          await setUpDeleteModeMergeIntoGlobalTarget();
+        const { vaultDir, repoDir, embeddingServer, options } = setup;
+
+        try {
+          await askBeforeCommittingOnProtectedBranch(setup);
+          const projectNotePath = path.join(repoDir, ".mnemonic", "notes", `${projectId}.md`);
+          const sourceAPath = path.join(vaultDir, "notes", `${sourceAId}.md`);
+          const sourceBPath = path.join(vaultDir, "notes", `${sourceBId}.md`);
+          const projectNoteBefore = await readFile(projectNotePath, "utf-8");
+          const sourceABefore = await readFile(sourceAPath, "utf-8");
+          const sourceBBefore = await readFile(sourceBPath, "utf-8");
+          const notesBefore = (await readdir(path.join(vaultDir, "notes"))).sort();
+          expect(projectNoteBefore).toContain(sourceAId);
+
+          const blocked = await callLocalMcpResponse(
+            vaultDir,
+            "consolidate",
+            {
+              cwd: repoDir,
+              strategy: "execute-merge",
+              mode: "delete",
+              mergePlan: {
+                sourceIds: [sourceAId, sourceBId],
+                targetTitle: "Cleanup merge target",
+              },
+            },
+            options,
+          );
+
+          expect(blocked.text).toContain("Protected branch check");
+          expect(blocked.text).toContain("`consolidate`");
+          await expect(readFile(projectNotePath, "utf-8")).resolves.toBe(projectNoteBefore);
+          await expect(readFile(sourceAPath, "utf-8")).resolves.toBe(sourceABefore);
+          await expect(readFile(sourceBPath, "utf-8")).resolves.toBe(sourceBBefore);
+          expect((await readdir(path.join(vaultDir, "notes"))).sort()).toEqual(notesBefore);
+          expect(await gitStatus(repoDir)).toBe("");
+          expect(await gitStatus(vaultDir, "notes")).toBe("");
+        } finally {
+          await embeddingServer.close();
+        }
+      }, 120000);
+
+      it("execute-merge in delete mode with a one-time override deletes the sources and commits the project vault cleanup", async () => {
+        const { setup, sourceAId, sourceBId, projectId } =
+          await setUpDeleteModeMergeIntoGlobalTarget();
+        const { vaultDir, repoDir, embeddingServer, options } = setup;
+
+        try {
+          await askBeforeCommittingOnProtectedBranch(setup);
+
+          const merged = await callLocalMcpResponse(
+            vaultDir,
+            "consolidate",
+            {
+              cwd: repoDir,
+              strategy: "execute-merge",
+              mode: "delete",
+              mergePlan: {
+                sourceIds: [sourceAId, sourceBId],
+                targetTitle: "Cleanup merge target",
+              },
+              allowProtectedBranch: true,
+            },
+            options,
+          );
+
+          expect(merged.text).toContain("Consolidated 2 notes");
+          expect(merged.text).not.toContain("Git failure");
+          await expect(stat(path.join(vaultDir, "notes", `${sourceAId}.md`))).rejects.toThrow();
+          await expect(stat(path.join(vaultDir, "notes", `${sourceBId}.md`))).rejects.toThrow();
+          const projectNote = await readFile(
+            path.join(repoDir, ".mnemonic", "notes", `${projectId}.md`),
+            "utf-8",
+          );
+          expect(projectNote).not.toContain(sourceAId);
+          expect(await gitStatus(repoDir)).toBe("");
+          expect(await gitStatus(vaultDir, "notes")).toBe("");
+        } finally {
+          await embeddingServer.close();
+        }
+      }, 120000);
+    });
   });
 
   it("returns consolidate evidence payloads for detect-duplicates and suggest-merges", async () => {
