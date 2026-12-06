@@ -7,6 +7,7 @@ import {
   callLocalMcpResponse,
   execFileAsync,
   extractRememberedId,
+  initTestRepo,
   initTestVaultRepo,
   startFakeEmbeddingServer,
   tempDirs,
@@ -105,4 +106,60 @@ describe("vault commit failures", () => {
     });
     expect(stdout.trim()).toBe("README.md");
   });
+
+  it("reports a failed source-vault commit when move_memory leaves the deletion uncommitted", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-move-vault-"));
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-move-project-"));
+    tempDirs.push(vaultDir, repoDir);
+    await initTestVaultRepo(vaultDir);
+    await initTestRepo(repoDir);
+    const embeddingServer = await startFakeEmbeddingServer();
+    const options = { ollamaUrl: embeddingServer.url, disableGit: false };
+
+    try {
+      const remembered = await callLocalMcpResponse(
+        vaultDir,
+        "remember",
+        {
+          title: "Move source commit failure",
+          content: "Lives in the project vault until it is moved to the main vault.",
+          tags: ["integration"],
+          scope: "project",
+          cwd: repoDir,
+          allowProtectedBranch: true,
+        },
+        options,
+      );
+      const noteId = extractRememberedId(remembered.text);
+      await installSilentRejectingHook(repoDir);
+
+      const moved = await callLocalMcpResponse(
+        vaultDir,
+        "move_memory",
+        { id: noteId, target: "main-vault", cwd: repoDir, allowProtectedBranch: true },
+        options,
+      );
+
+      expect(moved.structuredContent).toMatchObject({
+        persistence: {
+          git: { commit: "failed", push: "skipped", pushReason: "commit-failed" },
+          durability: "local-only",
+          retry: {
+            attemptedCommit: {
+              subject: "move: Move source commit failure",
+              files: [`.mnemonic/notes/${noteId}.md`],
+              gitRoot: expect.stringContaining("mnemonic-move-project-"),
+            },
+          },
+        },
+      });
+      expect(moved.text).toContain("Recovery: manual exact git recovery allowed");
+      const { stdout } = await execFileAsync("git", ["ls-tree", "-r", "--name-only", "HEAD"], {
+        cwd: repoDir,
+      });
+      expect(stdout).toContain(noteId);
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 30000);
 });
