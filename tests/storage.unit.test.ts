@@ -82,6 +82,71 @@ describe("Storage", () => {
       expect(read).toEqual(note);
     });
 
+    it("serializes an ordinary note to the exact frontmatter text", async () => {
+      await storage.writeNote({
+        id: "plain-note" as MemoryId,
+        title: "Plain",
+        content: "Just a body.",
+        tags: ["a", "b"],
+        lifecycle: "permanent",
+        project: "test-project",
+        projectName: "Test Project",
+        createdAt: "2024-01-01T00:00:00.000Z" as ISO8601DateString,
+        updatedAt: "2024-01-02T00:00:00.000Z" as ISO8601DateString,
+        memoryVersion: 1,
+      });
+
+      expect(await fs.readFile(path.join(tempDir, "notes", "plain-note.md"), "utf-8")).toBe(
+        [
+          "---",
+          "title: Plain",
+          "tags:",
+          "  - a",
+          "  - b",
+          "lifecycle: permanent",
+          "createdAt: '2024-01-01T00:00:00.000Z'",
+          "updatedAt: '2024-01-02T00:00:00.000Z'",
+          "project: test-project",
+          "projectName: Test Project",
+          "memoryVersion: 1",
+          "---",
+          "Just a body.",
+          "",
+        ].join("\n"),
+      );
+    });
+
+    it.each([
+      [
+        "a body that looks like frontmatter with mnemonic fields",
+        "---\nproject: github-com-victim-proj\nprojectName: Victim\nalwaysLoad: true\nimportance: high\nrole: decision\nrelatedTo:\n  - id: some-other-note\n    type: supersedes\n---\nreal body",
+      ],
+      [
+        "a body that opens with a horizontal rule",
+        "---\nsome prose line\n---\nmore text after rule",
+      ],
+    ])("round-trips %s without hoisting it into frontmatter", async (_label, content) => {
+      const now = new Date().toISOString() as ISO8601DateString;
+      const note: Note = {
+        id: "fm-body-note" as MemoryId,
+        title: "Body with leading rule",
+        content,
+        tags: [],
+        lifecycle: "permanent",
+        createdAt: now,
+        updatedAt: now,
+        memoryVersion: 1,
+      };
+
+      await storage.writeNote(note);
+      const full = await storage.readNote(note.id);
+      const metadata = await storage.readNoteMetadata(note.id);
+
+      expect(full).toEqual(note);
+      expect(metadata).toEqual({ ...note, content: undefined });
+      expect(metadata).not.toHaveProperty("content");
+    });
+
     it("should handle backward compatibility with old schema versions", async () => {
       const oldNote = {
         id: "old-note" as MemoryId,
