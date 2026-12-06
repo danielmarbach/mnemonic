@@ -246,7 +246,7 @@ export async function commitVaultWithProtection(options: {
   commitBody?: string;
   allowProtectedBranch: boolean;
   toolName: string;
-  noteProjectId?: string;
+  noteProjectId: string | undefined;
 }): Promise<CommitResult> {
   const {
     ctx,
@@ -316,7 +316,7 @@ export async function checkVaultProtectedBranch(options: {
   vault: Vault;
   allowProtectedBranch: boolean;
   toolName: string;
-  noteProjectId?: string;
+  noteProjectId: string | undefined;
 }): Promise<ProtectedBranchCheck> {
   const { ctx, vault, allowProtectedBranch, toolName, noteProjectId } = options;
 

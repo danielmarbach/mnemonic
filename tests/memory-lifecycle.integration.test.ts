@@ -2066,6 +2066,182 @@ describe("memory-lifecycle", () => {
     }
   }, 120000);
 
+  describe("commit-time protected branch policy", () => {
+    async function setUpAllowedProtectedBranchProject() {
+      const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+      const repoDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-project-"));
+      tempDirs.push(vaultDir, repoDir);
+
+      await initTestVaultRepo(vaultDir);
+      await initTestRepo(repoDir, "main");
+
+      const embeddingServer = await startFakeEmbeddingServer();
+      const options = { ollamaUrl: embeddingServer.url, disableGit: false };
+
+      const setPolicy = await callLocalMcpResponse(
+        vaultDir,
+        "set_project_memory_policy",
+        { cwd: repoDir, defaultScope: "project" },
+        options,
+      );
+      expect(setPolicy.text).toContain("protectedBranchBehavior=allow");
+
+      const remember = async (title: string, scope: "project" | "global") => {
+        const response = await callLocalMcpResponse(
+          vaultDir,
+          "remember",
+          {
+            title,
+            content: `${title} body for commit-time protected branch policy.`,
+            tags: ["integration", "protected-branch"],
+            summary: `Create ${title}`,
+            scope,
+            ...(scope === "project" ? { cwd: repoDir } : {}),
+          },
+          options,
+        );
+        return extractRememberedId(response.text);
+      };
+
+      return { vaultDir, repoDir, embeddingServer, options, remember };
+    }
+
+    async function gitStatus(dir: string, ...pathspecs: string[]): Promise<string> {
+      const { stdout } = await execFileAsync("git", ["status", "--porcelain", "--", ...pathspecs], {
+        cwd: dir,
+      });
+      return stdout;
+    }
+
+    async function gitSubjects(dir: string): Promise<string[]> {
+      const { stdout } = await execFileAsync("git", ["log", "--format=%s"], { cwd: dir });
+      return stdout.split("\n").filter(Boolean);
+    }
+
+    it("commits relate and unrelate in a project vault on a protected branch allowed by policy", async () => {
+      const { vaultDir, repoDir, embeddingServer, options, remember } =
+        await setUpAllowedProtectedBranchProject();
+
+      try {
+        const fromId = await remember("Commit policy relate from", "project");
+        const toId = await remember("Commit policy relate to", "project");
+        expect(await gitStatus(repoDir)).toBe("");
+
+        const related = await callLocalMcpResponse(
+          vaultDir,
+          "relate",
+          { fromId, toId, type: "related-to", cwd: repoDir },
+          options,
+        );
+        expect(related.text).not.toContain("Git failure");
+        expect(await gitStatus(repoDir)).toBe("");
+        expect(await gitSubjects(repoDir)).toContain(
+          "relate: Commit policy relate from ↔ Commit policy relate to",
+        );
+
+        const unrelated = await callLocalMcpResponse(
+          vaultDir,
+          "unrelate",
+          { fromId, toId, cwd: repoDir },
+          options,
+        );
+        expect(unrelated.text).not.toContain("Git failure");
+        expect(await gitStatus(repoDir)).toBe("");
+        expect((await gitSubjects(repoDir))[0]).toBe(`unrelate: ${fromId} ↔ ${toId}`);
+      } finally {
+        await embeddingServer.close();
+      }
+    }, 120000);
+
+    it("commits move_memory between the main vault and a project vault on a protected branch allowed by policy", async () => {
+      const { vaultDir, repoDir, embeddingServer, options, remember } =
+        await setUpAllowedProtectedBranchProject();
+
+      try {
+        const globalId = await remember("Commit policy move global", "global");
+        expect(await gitStatus(vaultDir, "notes")).toBe("");
+
+        const toProject = await callLocalMcpResponse(
+          vaultDir,
+          "move_memory",
+          { id: globalId, scope: "project", cwd: repoDir },
+          options,
+        );
+        expect(toProject.text).not.toContain("Git failure");
+        expect(await gitStatus(repoDir)).toBe("");
+        expect(await gitStatus(vaultDir, "notes")).toBe("");
+        expect(await gitSubjects(repoDir)).toContain("move: Commit policy move global");
+
+        const toMain = await callLocalMcpResponse(
+          vaultDir,
+          "move_memory",
+          { id: globalId, scope: "global", cwd: repoDir },
+          options,
+        );
+        expect(toMain.text).not.toContain("Git failure");
+        expect(await gitStatus(repoDir)).toBe("");
+        expect(await gitStatus(vaultDir, "notes")).toBe("");
+        expect((await gitSubjects(repoDir))[0]).toBe("move: Commit policy move global");
+      } finally {
+        await embeddingServer.close();
+      }
+    }, 120000);
+
+    it("commits consolidate execute-merge and prune-superseded in a project vault on a protected branch allowed by policy", async () => {
+      const { vaultDir, repoDir, embeddingServer, options, remember } =
+        await setUpAllowedProtectedBranchProject();
+
+      try {
+        const sourceAId = await remember("Commit policy merge source A", "project");
+        const sourceBId = await remember("Commit policy merge source B", "project");
+
+        const merged = await callLocalMcpResponse(
+          vaultDir,
+          "consolidate",
+          {
+            cwd: repoDir,
+            strategy: "execute-merge",
+            mergePlan: {
+              sourceIds: [sourceAId, sourceBId],
+              targetTitle: "Commit policy merge target",
+              summary: "Merged under an allow policy",
+            },
+          },
+          options,
+        );
+        expect(merged.text).toContain("Consolidated 2 notes");
+        expect(await gitStatus(repoDir)).toBe("");
+        expect((await gitSubjects(repoDir))[0]).toBe(
+          "consolidate(supersedes): Commit policy merge target",
+        );
+
+        const newerId = await remember("Commit policy superseding note", "project");
+        const olderId = await remember("Commit policy superseded note", "project");
+        await callLocalMcpResponse(
+          vaultDir,
+          "relate",
+          { fromId: newerId, toId: olderId, type: "supersedes", cwd: repoDir },
+          options,
+        );
+        expect(await gitStatus(repoDir)).toBe("");
+
+        const pruned = await callLocalMcpResponse(
+          vaultDir,
+          "consolidate",
+          { cwd: repoDir, strategy: "prune-superseded", mode: "delete" },
+          options,
+        );
+        expect(pruned.text).toContain("Pruned 3 note(s)");
+        expect(await gitStatus(repoDir)).toBe("");
+        expect((await gitSubjects(repoDir))[0]).toMatch(
+          /^prune: removed \d+ superseded note\(s\)$/,
+        );
+      } finally {
+        await embeddingServer.close();
+      }
+    }, 120000);
+  });
+
   it("returns consolidate evidence payloads for detect-duplicates and suggest-merges", async () => {
     const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
     tempDirs.push(vaultDir);
