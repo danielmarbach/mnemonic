@@ -541,6 +541,8 @@ export class GitOps {
       const diff = await this.git.raw([
         "diff",
         "--name-status",
+        "--no-renames",
+        "-z",
         sinceHash,
         "HEAD",
         "--",
@@ -551,18 +553,17 @@ export class GitOps {
       const deletedNoteIds: string[] = [];
       const prefix = `${this.notesRelDir}/`;
 
-      for (const line of diff.split("\n")) {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length < 2) continue;
-        const status = parts[0];
-        const filePath = parts[1];
+      const fields = diff.split("\0");
+      for (let i = 0; i + 1 < fields.length; i += 2) {
+        const status = fields[i];
+        const filePath = fields[i + 1];
         if (!status || !filePath || !filePath.endsWith(".md")) continue;
 
         const id = filePath.replace(prefix, "").replace(/\.md$/, "");
 
         if (status === "D") {
           deletedNoteIds.push(id);
-        } else if (status === "A" || status === "M" || status.startsWith("R")) {
+        } else if (status === "A" || status === "M") {
           pulledNoteIds.push(id);
         }
       }

@@ -34,6 +34,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - Config-changing tool calls that run at the same time (`set_project_memory_policy`, `set_project_identity`, the attachment tools, `sync`) all succeed. They shared one `config.json.tmp` file, so all but one failed with `ENOENT`, and an older snapshot of the config could be the one left on disk.
 - A config change made after `execute_migration` or after `sync` pulled the main vault no longer writes back the config the server read at startup. The next policy, identity or attachment change reverted the migration's schema version, so the migration showed as pending again, and discarded settings pulled from another machine.
 - Three or more simultaneous `recall`, `get` or `sync` calls on a document-source attachment no longer rebuild its index concurrently. The per-attachment lock let every waiter proceed at once after the first holder finished, so builds could overwrite and delete each other's chunk embeddings and publish generations out of order.
+- `sync` handles a pulled note rename, including the delete-and-add of similar text that `consolidate` produces. The old id was counted as pulled and never as deleted, the new id was missing from the result, and the old note's embedding was left behind. Deleted notes whose file name contains a space were dropped from the result.
 
 ## [1.0.0] - 2026-10-16
 
