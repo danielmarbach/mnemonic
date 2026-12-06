@@ -28,6 +28,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - A note body that starts with a `---` block is stored as written. Writing such a note moved the block into the note's frontmatter, which dropped it from the body and let its keys (`project`, `role`, `alwaysLoad`, `relatedTo`, ...) overwrite or add note metadata.
 - A note whose `title` or `tags` are not text (for example a hand-edited `title: 2024` or `tags: 5`) no longer makes `list`, `recall`, `get`, `recent_memories`, `discover_tags`, `consolidate` and `project_memory_summary` fail for the whole vault. Scalar values are read as text and anything else is ignored.
 - A file in `notes/` whose name is not a note id, such as a sync tool's `x (conflicted copy).md` or a macOS `._x.md`, is ignored. It made every listing tool fail, hid the vault from `recall`, and left `forget` with its deletion uncommitted.
+- `relate`, `unrelate`, `move_memory` and `consolidate` commit on a protected branch when the project policy allows it. They checked the policy before writing but committed without it, so the commit was blocked as `ask`, the notes stayed modified and uncommitted in the project vault, and rerunning the tool call never converged.
 
 ## [1.0.0] - 2026-10-16
 

@@ -75,7 +75,7 @@ async function commitVaultWithProtection(
   commitBody: string | undefined,
   allowProtectedBranch: boolean,
   toolName: string,
-  noteProjectId?: string,
+  noteProjectId: string | undefined,
 ): Promise<CommitResult> {
   return commitVaultWithProtectionFromModule({
     ctx,
@@ -411,6 +411,7 @@ async function commitVaultMergeChanges(
       commitBody,
       allowProtectedBranch,
       "consolidate",
+      project?.id,
     );
     const pushStatus =
       commitStatus.status === "committed"
@@ -1434,6 +1435,7 @@ export async function pruneSuperseded(
       commitBody,
       allowProtectedBranch,
       "consolidate",
+      project?.id,
     );
     if (!retry) {
       retry = buildMutationRetryContract({

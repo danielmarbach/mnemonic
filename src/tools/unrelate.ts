@@ -114,6 +114,10 @@ export function registerUnrelateTool(server: McpServer, ctx: ServerContext): voi
       // directional types store it on `from`, while passive `supersedes` stores
       // it on the superseded (`to`) note. `unrelate` has no type parameter, so
       // it inspects and cleans both endpoints whenever the pair is found.
+      const noteProjectIdForVault = (vault: Vault) =>
+        vault === foundFrom?.vault
+          ? (foundFrom.note.project ?? undefined)
+          : (foundTo?.note.project ?? undefined);
       const mutableVaults = new Set<Vault>();
       if (foundFrom) mutableVaults.add(foundFrom.vault);
       if (foundTo) mutableVaults.add(foundTo.vault);
@@ -124,10 +128,7 @@ export function registerUnrelateTool(server: McpServer, ctx: ServerContext): voi
             vault,
             allowProtectedBranch,
             toolName: "unrelate",
-            noteProjectId:
-              vault === foundFrom?.vault
-                ? (foundFrom.note.project ?? undefined)
-                : (foundTo?.note.project ?? undefined),
+            noteProjectId: noteProjectIdForVault(vault),
           }),
         ),
       );
@@ -200,6 +201,7 @@ export function registerUnrelateTool(server: McpServer, ctx: ServerContext): voi
               commitBody,
               allowProtectedBranch,
               toolName: "unrelate",
+              noteProjectId: noteProjectIdForVault(vault),
             });
 
             if (commitStatus.status === "committed") {
@@ -267,6 +269,7 @@ export function registerUnrelateTool(server: McpServer, ctx: ServerContext): voi
           commitBody,
           allowProtectedBranch,
           toolName: "unrelate",
+          noteProjectId: noteProjectIdForVault(vault),
         });
         if (!retry) {
           retry = buildMutationRetryContract({

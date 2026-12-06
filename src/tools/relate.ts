@@ -311,6 +311,8 @@ export function registerRelateTool(server: McpServer, ctx: ServerContext): void 
       }
 
       // Pre-check branch protection for every vault the plan will mutate
+      const noteProjectIdForVault = (vault: Vault) =>
+        vault === fromVault ? (fromNote.project ?? undefined) : (toNote.project ?? undefined);
       const mutableVaults = new Set(writes.map((write) => write.vault));
       const preChecks = await Promise.all(
         Array.from(mutableVaults).map((vault) =>
@@ -319,8 +321,7 @@ export function registerRelateTool(server: McpServer, ctx: ServerContext): void 
             vault,
             allowProtectedBranch,
             toolName: "relate",
-            noteProjectId:
-              vault === fromVault ? (fromNote.project ?? undefined) : (toNote.project ?? undefined),
+            noteProjectId: noteProjectIdForVault(vault),
           }),
         ),
       );
@@ -366,6 +367,7 @@ export function registerRelateTool(server: McpServer, ctx: ServerContext): void 
               commitBody,
               allowProtectedBranch,
               toolName: "relate",
+              noteProjectId: noteProjectIdForVault(vault),
             });
 
             if (commitStatus.status === "committed") {
@@ -448,6 +450,7 @@ export function registerRelateTool(server: McpServer, ctx: ServerContext): void 
           commitBody,
           allowProtectedBranch,
           toolName: "relate",
+          noteProjectId: noteProjectIdForVault(vault),
         });
         if (!retry) {
           retry = buildMutationRetryContract({
