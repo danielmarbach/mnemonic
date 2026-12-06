@@ -342,7 +342,7 @@ describe("GitOps", () => {
       raw.mockResolvedValueOnce("0\n"); // countUnpushedCommits
       log.mockResolvedValueOnce({ latest: { hash: "deadbeef" } }); // currentHead
       pull.mockResolvedValueOnce(undefined);
-      raw.mockResolvedValueOnce("A\tnotes/note-added.md\nM\tnotes/note-modified.md\n"); // diffNotesSince
+      raw.mockResolvedValueOnce("A\0notes/note-added.md\0M\0notes/note-modified.md\0"); // diffNotesSince
       push.mockResolvedValueOnce(undefined);
 
       const result = await git.sync();
@@ -361,7 +361,7 @@ describe("GitOps", () => {
       raw.mockResolvedValueOnce("1\n"); // countUnpushedCommits
       log.mockResolvedValueOnce({ latest: { hash: "cafebabe" } }); // currentHead
       pull.mockResolvedValueOnce(undefined);
-      raw.mockResolvedValueOnce("D\tnotes/old-note.md\n"); // diffNotesSince
+      raw.mockResolvedValueOnce("D\0notes/old-note.md\0"); // diffNotesSince
       push.mockResolvedValueOnce(undefined);
 
       const result = await git.sync();
@@ -371,7 +371,7 @@ describe("GitOps", () => {
       expect(result.deletedNoteIds).toEqual(["old-note"]);
     });
 
-    it("includes renamed notes in pulledNoteIds", async () => {
+    it("reports a renamed note as its old id deleted and its new id pulled", async () => {
       const { GitOps } = await import("../src/git.js");
       const git = new GitOps("/tmp/repo");
       await git.init();
@@ -380,12 +380,14 @@ describe("GitOps", () => {
       raw.mockResolvedValueOnce("0\n");
       log.mockResolvedValueOnce({ latest: { hash: "feedface" } });
       pull.mockResolvedValueOnce(undefined);
-      raw.mockResolvedValueOnce("R100\tnotes/old-name.md\tnotes/new-name.md\n"); // diffNotesSince rename
+      raw.mockResolvedValueOnce("D\0notes/old-name.md\0A\0notes/new-name.md\0"); // a rename under --no-renames
       push.mockResolvedValueOnce(undefined);
 
       const result = await git.sync();
 
-      expect(result.pulledNoteIds).toContain("old-name");
+      expect(raw).toHaveBeenCalledWith(expect.arrayContaining(["--no-renames", "-z"]));
+      expect(result.pulledNoteIds).toEqual(["new-name"]);
+      expect(result.deletedNoteIds).toEqual(["old-name"]);
     });
 
     it("ignores non-md files in diff output", async () => {
@@ -398,7 +400,7 @@ describe("GitOps", () => {
       log.mockResolvedValueOnce({ latest: { hash: "11223344" } });
       pull.mockResolvedValueOnce(undefined);
       raw.mockResolvedValueOnce(
-        "A\tnotes/note.md\nA\tnotes/embeddings.json\nM\tnotes/config.toml\n",
+        "A\0notes/note.md\0A\0notes/embeddings.json\0M\0notes/config.toml\0",
       );
       push.mockResolvedValueOnce(undefined);
 
@@ -496,7 +498,7 @@ describe("GitOps", () => {
       raw.mockResolvedValueOnce("1\n"); // countUnpushedCommits
       log.mockResolvedValueOnce({ latest: { hash: "aabbccdd" } }); // currentHead
       pull.mockResolvedValueOnce(undefined);
-      raw.mockResolvedValueOnce("A\tnotes/synced-note.md\n"); // diffNotesSince
+      raw.mockResolvedValueOnce("A\0notes/synced-note.md\0"); // diffNotesSince
       push.mockRejectedValueOnce(new Error("rejected: non-fast-forward"));
 
       const result = await git.sync();
@@ -521,7 +523,7 @@ describe("GitOps", () => {
       raw.mockResolvedValueOnce("0\n");
       log.mockResolvedValueOnce({ latest: { hash: "aabbccdd" } });
       pull.mockResolvedValueOnce(undefined);
-      raw.mockResolvedValueOnce("A\t.mnemonic/notes/proj-note.md\n"); // diffNotesSince with project prefix
+      raw.mockResolvedValueOnce("A\0.mnemonic/notes/proj-note.md\0"); // diffNotesSince with project prefix
       push.mockResolvedValueOnce(undefined);
 
       const result = await git.sync();
