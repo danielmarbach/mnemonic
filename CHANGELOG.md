@@ -31,6 +31,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - `relate`, `unrelate`, `move_memory` and `consolidate` commit on a protected branch when the project policy allows it. They checked the policy before writing but committed without it, so the commit was blocked as `ask`, the notes stayed modified and uncommitted in the project vault, and rerunning the tool call never converged.
 - `move_memory` reports a failed commit in the vault the note moved out of. The result of that commit was discarded, so the move read as committed while the source repository still tracked the note, and the source vault was pushed regardless.
 - A note that was forgotten, consolidated away or moved is no longer offered as an auto-relate candidate. `remember` and `update` could link a new note to a note deleted earlier in the session, committing a relationship to an id that no longer exists, and compared against the pre-update text of a note updated in the session.
+- Config-changing tool calls that run at the same time (`set_project_memory_policy`, `set_project_identity`, the attachment tools, `sync`) all succeed. They shared one `config.json.tmp` file, so all but one failed with `ENOENT`, and an older snapshot of the config could be the one left on disk.
 
 ## [1.0.0] - 2026-10-16
 

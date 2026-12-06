@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import { z } from "zod";
 
+import { writeFileAtomically } from "./atomic-write.js";
 import { attempt, attemptSync, debugLog, getErrorMessage } from "./error-utils.js";
 import {
   CONSOLIDATION_MODES,
@@ -405,19 +406,14 @@ function unparseableConfigMessage(filePath: string, reason: string): string {
 }
 
 async function writeConfigFileAtomically(filePath: string, content: unknown): Promise<void> {
-  const tmpPath = `${filePath}.tmp`;
-  await fs.writeFile(tmpPath, JSON.stringify(content, null, 2) + "\n", "utf-8");
-  const renamed = await attempt("config:rename", () => fs.rename(tmpPath, filePath));
-  if (!renamed.ok) {
-    await attempt("config:cleanup-tmp", () => fs.rm(tmpPath, { force: true }));
-    throw renamed.error;
-  }
+  await writeFileAtomically(filePath, JSON.stringify(content, null, 2) + "\n");
 }
 
 export class MnemonicConfigStore {
   readonly filePath: string;
   #cache: MnemonicConfig | null = null;
   #unparseableReason: string | null = null;
+  #pendingWrites: Promise<unknown> = Promise.resolve();
 
   constructor(mainVaultPath: string) {
     this.filePath = path.join(path.resolve(mainVaultPath), "config.json");
@@ -440,33 +436,41 @@ export class MnemonicConfigStore {
   }
 
   async setProjectPolicy(policy: ProjectMemoryPolicy): Promise<void> {
-    const config = await this.readAll();
-    config.projectMemoryPolicies[policy.projectId] = policy;
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      config.projectMemoryPolicies[policy.projectId] = policy;
+      await this.writeAll(config);
+    });
   }
 
   async deleteProjectPolicy(projectId: string): Promise<void> {
-    const config = await this.readAll();
-    if (!Object.hasOwn(config.projectMemoryPolicies, projectId)) {
-      return;
-    }
-    delete config.projectMemoryPolicies[projectId];
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      if (!Object.hasOwn(config.projectMemoryPolicies, projectId)) {
+        return;
+      }
+      delete config.projectMemoryPolicies[projectId];
+      await this.writeAll(config);
+    });
   }
 
   async setProjectIdentityOverride(
     projectId: string,
     override: ProjectIdentityOverride,
   ): Promise<void> {
-    const config = await this.readAll();
-    config.projectIdentityOverrides[projectId] = override;
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      config.projectIdentityOverrides[projectId] = override;
+      await this.writeAll(config);
+    });
   }
 
   async setSchemaVersion(schemaVersion: string): Promise<void> {
-    const config = await this.readAll();
-    config.schemaVersion = normalizeSchemaVersion(schemaVersion);
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      config.schemaVersion = normalizeSchemaVersion(schemaVersion);
+      await this.writeAll(config);
+    });
   }
 
   async getProjectAttachments(projectId: string): Promise<ProjectAttachmentConfig[]> {
@@ -478,9 +482,11 @@ export class MnemonicConfigStore {
     projectId: string,
     attachments: ProjectAttachmentConfig[],
   ): Promise<void> {
-    const config = await this.readAll();
-    config.projectAttachments[projectId] = attachments;
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      config.projectAttachments[projectId] = attachments;
+      await this.writeAll(config);
+    });
   }
 
   async getMaxAttachmentsPerProject(): Promise<number> {
@@ -489,9 +495,17 @@ export class MnemonicConfigStore {
   }
 
   async setMaxAttachmentsPerProject(max: number): Promise<void> {
-    const config = await this.readAll();
-    config.maxAttachmentsPerProject = normalizeMaxAttachments(max);
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      config.maxAttachmentsPerProject = normalizeMaxAttachments(max);
+      await this.writeAll(config);
+    });
+  }
+
+  private serialized(task: () => Promise<void>): Promise<void> {
+    const run = this.#pendingWrites.then(task);
+    this.#pendingWrites = attempt("config:write-queue", () => run);
+    return run;
   }
 
   invalidateCache(): void {
@@ -530,8 +544,8 @@ export class MnemonicConfigStore {
       config = structuredClone(defaultConfig);
     }
 
-    this.#cache = config;
-    return config;
+    this.#cache ??= config;
+    return this.#cache;
   }
 
   private async writeAll(config: MnemonicConfig): Promise<void> {
