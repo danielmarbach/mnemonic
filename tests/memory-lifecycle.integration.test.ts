@@ -108,6 +108,49 @@ describe("memory-lifecycle", () => {
     }
   }, 30000);
 
+  it("forgets a note and keeps listing when notes/ holds a file that is not a note", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+    tempDirs.push(vaultDir);
+    const embeddingServer = await startFakeEmbeddingServer();
+    const options = { ollamaUrl: embeddingServer.url };
+
+    try {
+      const rememberNote = async (title: string) =>
+        extractRememberedId(
+          await callLocalMcp(
+            vaultDir,
+            "remember",
+            {
+              title,
+              content: `${title} body.`,
+              tags: ["stray-file"],
+              scope: "global",
+              summary: `Create ${title}`,
+            },
+            options,
+          ),
+        );
+      const forgottenId = await rememberNote("Note to forget");
+      const keptId = await rememberNote("Note to keep");
+      await writeFile(
+        path.join(vaultDir, "notes", `${keptId} (conflicted copy).md`),
+        "---\ntitle: Sync conflict copy\n---\n\nNot a note.",
+        "utf-8",
+      );
+
+      const forget = await callLocalMcpResponse(vaultDir, "forget", { id: forgottenId }, options);
+      expect(forget.text).toContain(`Forgotten '${forgottenId}'`);
+      await expect(stat(path.join(vaultDir, "notes", `${forgottenId}.md`))).rejects.toThrow();
+
+      const list = await callLocalMcpResponse(vaultDir, "list", { scope: "global" }, options);
+      expect(ListResultSchema.parse(list.structuredContent).notes.map((note) => note.id)).toEqual([
+        keptId,
+      ]);
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 30000);
+
   it("returns structured persistence details for remember without extra verification calls", async () => {
     const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
     tempDirs.push(vaultDir);
