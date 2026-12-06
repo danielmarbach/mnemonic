@@ -164,4 +164,140 @@ describe("auto relationships from session context", () => {
       await embeddingServer.close();
     }
   }, 20000);
+
+  it("does not auto-relate a new memory to a note that was forgotten after being inspected", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-auto-relate-forget-vault-"));
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-auto-relate-forget-project-"));
+    tempDirs.push(vaultDir, repoDir);
+    const embeddingServer = await startFakeEmbeddingServer();
+
+    try {
+      await initTestVaultRepo(vaultDir);
+      await initTestRepo(repoDir);
+
+      const session = await createPersistentMcpSession(vaultDir, {
+        ollamaUrl: embeddingServer.url,
+        disableGit: true,
+      });
+      try {
+        const forgottenId = extractRememberedId(
+          (
+            await session.callTool("remember", {
+              title: "Kafka retry policy",
+              content: "Kafka consumers retry failed messages with exponential backoff.",
+              tags: ["kafka", "retry"],
+              lifecycle: "permanent",
+              scope: "project",
+              cwd: repoDir,
+              summary: "Create Kafka retry policy",
+            })
+          ).text,
+        );
+
+        await session.callTool("get", { ids: [forgottenId], cwd: repoDir });
+        await session.callTool("forget", { id: forgottenId, cwd: repoDir });
+
+        const followUpId = extractRememberedId(
+          (
+            await session.callTool("remember", {
+              title: "Kafka retry policy follow up",
+              content: "Follow-up on Kafka retry policy and its exponential backoff.",
+              tags: ["kafka", "retry"],
+              lifecycle: "permanent",
+              scope: "project",
+              cwd: repoDir,
+              summary: "Create Kafka retry policy follow up",
+            })
+          ).text,
+        );
+
+        const result = await session.callTool("get", {
+          ids: [followUpId],
+          cwd: repoDir,
+          includeRelationships: false,
+        });
+        const notes = (result.structuredContent?.notes ?? []) as Array<{
+          relatedTo?: Array<{ id: string; type: string }>;
+        }>;
+        expect(notes[0]?.relatedTo ?? []).not.toContainEqual(
+          expect.objectContaining({ id: forgottenId }),
+        );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 20000);
+
+  it("does not auto-relate a new memory using a stale copy of an inspected note that was later updated", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-auto-relate-update-vault-"));
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-auto-relate-update-project-"));
+    tempDirs.push(vaultDir, repoDir);
+    const embeddingServer = await startFakeEmbeddingServer();
+
+    try {
+      await initTestVaultRepo(vaultDir);
+      await initTestRepo(repoDir);
+
+      const session = await createPersistentMcpSession(vaultDir, {
+        ollamaUrl: embeddingServer.url,
+        disableGit: true,
+      });
+      try {
+        const inspectedId = extractRememberedId(
+          (
+            await session.callTool("remember", {
+              title: "Kafka retry policy",
+              content: "Kafka consumers retry failed messages with exponential backoff.",
+              tags: ["kafka", "retry"],
+              lifecycle: "permanent",
+              scope: "project",
+              cwd: repoDir,
+              summary: "Create Kafka retry policy",
+            })
+          ).text,
+        );
+
+        await session.callTool("get", { ids: [inspectedId], cwd: repoDir });
+        await session.callTool("update", {
+          id: inspectedId,
+          title: "Quarterly budget review",
+          content: "Finance planning notes for the next quarter.",
+          tags: ["finance"],
+          cwd: repoDir,
+        });
+
+        const followUpId = extractRememberedId(
+          (
+            await session.callTool("remember", {
+              title: "Kafka retry policy follow up",
+              content: "Follow-up on Kafka retry policy and its exponential backoff.",
+              tags: ["kafka", "retry"],
+              lifecycle: "permanent",
+              scope: "project",
+              cwd: repoDir,
+              summary: "Create Kafka retry policy follow up",
+            })
+          ).text,
+        );
+
+        const result = await session.callTool("get", {
+          ids: [followUpId],
+          cwd: repoDir,
+          includeRelationships: false,
+        });
+        const notes = (result.structuredContent?.notes ?? []) as Array<{
+          relatedTo?: Array<{ id: string; type: string }>;
+        }>;
+        expect(notes[0]?.relatedTo ?? []).not.toContainEqual(
+          expect.objectContaining({ id: inspectedId }),
+        );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 20000);
 });

@@ -30,6 +30,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - A file in `notes/` whose name is not a note id, such as a sync tool's `x (conflicted copy).md` or a macOS `._x.md`, is ignored. It made every listing tool fail, hid the vault from `recall`, and left `forget` with its deletion uncommitted.
 - `relate`, `unrelate`, `move_memory` and `consolidate` commit on a protected branch when the project policy allows it. They checked the policy before writing but committed without it, so the commit was blocked as `ask`, the notes stayed modified and uncommitted in the project vault, and rerunning the tool call never converged.
 - `move_memory` reports a failed commit in the vault the note moved out of. The result of that commit was discarded, so the move read as committed while the source repository still tracked the note, and the source vault was pushed regardless.
+- A note that was forgotten, consolidated away or moved is no longer offered as an auto-relate candidate. `remember` and `update` could link a new note to a note deleted earlier in the session, committing a relationship to an id that no longer exists, and compared against the pre-update text of a note updated in the session.
 
 ## [1.0.0] - 2026-10-16
 
