@@ -1,6 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
-import matter from "gray-matter";
+import { parseFrontmatter } from "./frontmatter.js";
 
 import { getErrorMessage, debugLog } from "./error-utils.js";
 import {
@@ -464,7 +464,7 @@ function createV011BackfillLifecycleMigration(): Migration {
         try {
           const notePath = path.join(vault.storage.notesDir, `${note.id}.md`);
           const raw = await fs.readFile(notePath, "utf-8");
-          const parsed = matter(raw);
+          const parsed = parseFrontmatter(raw);
           if (
             parsed.data["lifecycle"] === "temporary" ||
             parsed.data["lifecycle"] === "permanent"
@@ -736,7 +736,7 @@ function createV015NormalizeProjectIdsMigration(): Migration {
             path.join(vault.storage.notesDir, `${note.id}.md`),
             "utf-8",
           );
-          const storedProject = matter(raw).data["project"];
+          const storedProject = parseFrontmatter(raw).data["project"];
           if (
             typeof storedProject !== "string" ||
             canonicalProjectId(storedProject) === storedProject
