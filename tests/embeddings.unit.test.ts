@@ -11,6 +11,7 @@ import {
   isoDateString,
   memoryId,
 } from "../src/brands.js";
+import { OllamaUrlError } from "../src/domain-errors.js";
 import { Storage, type EmbeddingRecord, type Note } from "../src/storage.js";
 import {
   checkEmbeddingCompatibility,
@@ -375,6 +376,30 @@ describe("embedding provider configuration", () => {
 
     expect(config.baseUrl).toBe("http://localhost:11434");
     expect(config.model).toBe("nomic-embed-text-v2-moe");
+  });
+
+  it.each([
+    "http://localhost:11434",
+    "http://127.0.0.1:11434",
+    "http://[::1]:11434",
+    "http://10.1.2.3:11434",
+    "http://172.16.0.5:11434",
+    "http://172.31.255.255:11434",
+    "http://192.168.1.10:11434",
+  ])("accepts the loopback or private OLLAMA_URL %s", (url) => {
+    expect(resolveEmbeddingProviderConfig({ OLLAMA_URL: url }).baseUrl).toBe(url);
+  });
+
+  it.each([
+    "http://10.attacker.example.com:11434",
+    "http://172.16.evil.com",
+    "http://192.168.evil.com",
+    "http://8.8.8.8:11434",
+    "http://172.32.0.1:11434",
+    "http://[2001:db8::1]:11434",
+    "ftp://localhost:11434",
+  ])("rejects the non-local OLLAMA_URL %s", (url) => {
+    expect(() => resolveEmbeddingProviderConfig({ OLLAMA_URL: url })).toThrow(OllamaUrlError);
   });
 
   it("treats empty base URLs and API keys as unset for hosted providers", () => {
