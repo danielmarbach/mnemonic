@@ -851,6 +851,53 @@ Test content`;
       );
     });
 
+    it("keeps the schema version below still-pending earlier migrations", async () => {
+      await fs.writeFile(
+        path.join(tempDir, "config.json"),
+        JSON.stringify({ schemaVersion: "1.0" }),
+        "utf-8",
+      );
+      vi.spyOn(vault.git, "commit").mockResolvedValue(true);
+      vi.spyOn(vault.git, "push").mockResolvedValue(undefined);
+
+      const { results } = await migrator.runMigration("v0.1.5-normalize-project-ids", {
+        dryRun: false,
+      });
+
+      expect(await readVersion(tempDir)).toBe("1.0");
+      expect(results.get(tempDir)?.warnings).toContain(
+        "Schema version stays at 1.0 because earlier migrations are still pending: v0.1.1-backfill-note-lifecycle, v0.1.4-normalize-attachment-config",
+      );
+      const pending = await migrator.getPendingMigrations(await readVersion(tempDir));
+      expect(pending.map((migration) => migration.name)).toEqual([
+        "v0.1.1-backfill-note-lifecycle",
+        "v0.1.4-normalize-attachment-config",
+        "v0.1.5-normalize-project-ids",
+      ]);
+    });
+
+    it("advances the schema version when named migrations run in order", async () => {
+      await fs.writeFile(
+        path.join(tempDir, "config.json"),
+        JSON.stringify({ schemaVersion: "1.0" }),
+        "utf-8",
+      );
+      vi.spyOn(vault.git, "commit").mockResolvedValue(true);
+      vi.spyOn(vault.git, "push").mockResolvedValue(undefined);
+
+      const versions: string[] = [];
+      for (const name of [
+        "v0.1.1-backfill-note-lifecycle",
+        "v0.1.4-normalize-attachment-config",
+        "v0.1.5-normalize-project-ids",
+      ]) {
+        await migrator.runMigration(name, { dryRun: false });
+        versions.push(await readVersion(tempDir));
+      }
+
+      expect(versions).toEqual(["1.1", "1.4", "1.5"]);
+    });
+
     it("rolls back note writes when a migration reports errors", async () => {
       await fs.writeFile(
         path.join(tempDir, "notes", "note-1.md"),
@@ -1048,6 +1095,11 @@ Second note`,
 
     it("recovers cleanly after an interrupted run and succeeds on retry", async () => {
       await fs.writeFile(
+        path.join(tempDir, "config.json"),
+        JSON.stringify({ schemaVersion: "1.5" }),
+        "utf-8",
+      );
+      await fs.writeFile(
         path.join(tempDir, "notes", "note-1.md"),
         `---
 title: Note 1
@@ -1121,7 +1173,7 @@ Broken content`,
       expect(firstResult.results.get(storage.vaultPath)?.notesModified).toBe(1); // note-1
       const versionAfterFirst = await readVersion(tempDir);
       // Schema version should not advance if any errors reported
-      expect(versionAfterFirst).toBe("0.0");
+      expect(versionAfterFirst).toBe("1.5");
 
       // Fix the underlying issue
       await vault.storage.writeNote({
