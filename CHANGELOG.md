@@ -4,7 +4,7 @@ All notable changes to `mnemonic` will be documented in this file.
 
 The format is loosely based on Keep a Changelog and uses semver-style version headings.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-06
 
 ### Added
 
@@ -14,7 +14,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 ### Changed
 
 - Requires `@modelcontextprotocol/server` 2.4.0 or later, which provides the Skills extension.
-- Updated `hash-wasm` to 4.13.0 and `simple-git` to 4.2.0.
+- Updated `hash-wasm` to 4.13.0 and `simple-git` to 4.2.1.
 
 ### Fixed
 
