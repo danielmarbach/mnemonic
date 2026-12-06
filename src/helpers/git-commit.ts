@@ -217,27 +217,6 @@ export async function shouldBlockProtectedBranchCommit(options: {
   return { blocked: true, message, projectLabel, branch, patterns, behavior };
 }
 
-export async function wouldRelationshipCleanupTouchProjectVault(
-  ctx: ServerContext,
-  noteIds: string[],
-): Promise<boolean> {
-  const noteIdSet = new Set(noteIds);
-  for (const vault of ctx.vaultManager.allKnownVaultsMutable()) {
-    if (vault.provenance !== "project-local") {
-      continue;
-    }
-
-    const notes = await vault.storage.listNotes();
-    for (const note of notes) {
-      if ((note.relatedTo ?? []).some((rel) => noteIdSet.has(rel.id))) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
 export async function commitVaultWithProtection(options: {
   ctx: ServerContext;
   vault: Vault;
