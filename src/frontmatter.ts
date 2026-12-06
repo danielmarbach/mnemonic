@@ -10,5 +10,6 @@ export function parseFrontmatter(raw: string): matter.GrayMatterFile<string> {
 }
 
 export function stringifyFrontmatter(content: string, data: Record<string, unknown>): string {
-  return matter.stringify(content, data);
+  // A bare string would be parsed first, hoisting a leading `---` block of the body into `data`.
+  return matter.stringify({ content }, data);
 }

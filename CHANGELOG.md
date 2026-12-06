@@ -25,6 +25,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - A vault commit rejected without any error output, for example by a pre-commit hook that exits non-zero silently, is now reported as a failed commit with manual recovery guidance. It was previously reported as committed, although nothing was committed and the note stayed staged. Vault commits are also only attempted when the note paths themselves have changes, not when unrelated files elsewhere in the checkout happen to be staged.
 - Vault commits honor `GIT_AUTHOR_*` and `GIT_COMMITTER_*` from the launcher environment again, so automation can set the commit identity per run. The `simple-git` 4 upgrade had silently dropped them; other `GIT_*` variables stay filtered ([#419](https://github.com/danielmarbach/mnemonic/issues/419), [#420](https://github.com/danielmarbach/mnemonic/pull/420)) - A contribution from @boblangley
 - Reading a note never executes code. A note whose front matter opened with `---js` or `---javascript` was evaluated as JavaScript when any tool read it, so a note pulled from a remote or an attached repository could run code as the server. Such notes are now skipped like other malformed notes.
+- A note body that starts with a `---` block is stored as written. Writing such a note moved the block into the note's frontmatter, which dropped it from the body and let its keys (`project`, `role`, `alwaysLoad`, `relatedTo`, ...) overwrite or add note metadata.
 
 ## [1.0.0] - 2026-10-16
 
