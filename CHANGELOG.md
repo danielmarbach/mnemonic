@@ -43,6 +43,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - `OLLAMA_URL` accepts the IPv6 loopback address `http://[::1]:11434`, and no longer treats host names that merely start like a private address, such as `10.example.com`, as private.
 - `add_attachment` keeps the `attachmentId` when an attachment of the same kind is added again for the same repository. It generated a new id, which orphaned the stored chunk embeddings of a document-source attachment and broke existing `doc:` and `chunk:` handles.
 - `sync` and the automatic sync after a branch change wait for running mutating tool calls before they fetch, pull and push. A pull could rewrite a note between a tool reading it and writing it back, so the tool's commit silently reverted the pulled change. Embedding backfill and document indexing still run alongside other calls.
+- `consolidate` checks and commits each vault it cleans references from under that vault's own project policy. It used the policy of the project the call was made from, so a cleanup commit could land on another repository's protected branch without consent, or be blocked although that repository allowed it.
 
 ## [1.0.0] - 2026-10-16
 
