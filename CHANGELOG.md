@@ -14,6 +14,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 ### Changed
 
 - Requires `@modelcontextprotocol/server` 2.4.0 or later, which provides the Skills extension.
+- The Docker image runs on Node 26.
 - Updated `hash-wasm` to 4.13.0 and `simple-git` to 4.2.1.
 
 ### Fixed
