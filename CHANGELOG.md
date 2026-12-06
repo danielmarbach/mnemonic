@@ -42,6 +42,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - A note without a usable `updatedAt` is no longer re-embedded on every `recall` and `sync`, and no longer shows as updated just now. A missing or unparseable `updatedAt` now reads as the note's `createdAt`, and a missing `createdAt` as 1970-01-01, instead of the current time.
 - `OLLAMA_URL` accepts the IPv6 loopback address `http://[::1]:11434`, and no longer treats host names that merely start like a private address, such as `10.example.com`, as private.
 - `add_attachment` keeps the `attachmentId` when an attachment of the same kind is added again for the same repository. It generated a new id, which orphaned the stored chunk embeddings of a document-source attachment and broke existing `doc:` and `chunk:` handles.
+- `sync` and the automatic sync after a branch change wait for running mutating tool calls before they fetch, pull and push. A pull could rewrite a note between a tool reading it and writing it back, so the tool's commit silently reverted the pulled change. Embedding backfill and document indexing still run alongside other calls.
 
 ## [1.0.0] - 2026-10-16
 

@@ -1,11 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { runExclusive } from "../concurrency.js";
 
 const mutationQueueLocks = new Map<string, Promise<void>>();
 const MUTATION_QUEUE_KEY = "mutations";
+const queueHolder = new AsyncLocalStorage<true>();
 
-/** Serialises note-mutating tool calls across all vaults in arrival order; not re-entrant. */
-function runInMutationQueue<T>(operation: () => Promise<T>): Promise<T> {
-  return runExclusive(mutationQueueLocks, MUTATION_QUEUE_KEY, operation);
+/** Serialises note-mutating work across all vaults in arrival order; re-entrant for code already running inside it. */
+export function runInMutationQueue<T>(operation: () => Promise<T>): Promise<T> {
+  if (queueHolder.getStore()) return operation();
+  return runExclusive(mutationQueueLocks, MUTATION_QUEUE_KEY, () =>
+    queueHolder.run(true, operation),
+  );
 }
 
 export function queuedMutation<A extends unknown[], R>(
