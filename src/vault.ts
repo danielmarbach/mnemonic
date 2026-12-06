@@ -534,9 +534,17 @@ function makeVault(
   storage?: NoteStorage,
   git?: GitOps,
 ): Vault {
+  const vaultGit = git ?? new GitOps(gitRoot, notesRelDir);
   return {
-    storage: storage ?? new Storage(vaultPath, embeddingsDirOverride),
-    git: git ?? new GitOps(gitRoot, notesRelDir),
+    storage:
+      storage ??
+      new Storage(vaultPath, embeddingsDirOverride, async (id) => {
+        const history = await vaultGit.getNoteHistoryDates(`${notesRelDir}/${id}.md`);
+        return (
+          history && { createdAt: history.firstAuthoredAt, updatedAt: history.lastCommittedAt }
+        );
+      }),
+    git: vaultGit,
     notesRelDir,
     provenance,
     vaultFolderName,
