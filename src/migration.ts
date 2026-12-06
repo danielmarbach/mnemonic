@@ -144,7 +144,20 @@ export class Migrator {
           const currentSchemaVersion = await readVaultSchemaVersionForMigration(
             vault.storage.vaultPath,
           );
-          const nextSchemaVersion = this.getLatestSchemaVersion(currentSchemaVersion, [migration]);
+          const earlierPending = await this.getEarlierPendingMigrations(
+            currentSchemaVersion,
+            migration,
+          );
+          const nextSchemaVersion =
+            earlierPending.length > 0
+              ? currentSchemaVersion
+              : this.getLatestSchemaVersion(currentSchemaVersion, [migration]);
+
+          if (earlierPending.length > 0) {
+            migrationResult.warnings.push(
+              `Schema version stays at ${currentSchemaVersion} because earlier migrations are still pending: ${earlierPending.map((pending) => pending.name).join(", ")}`,
+            );
+          }
           const filesToCommit = new Set(
             migrationResult.modifiedNoteIds.map((id) => `${vault.notesRelDir}/${id}.md`),
           );
@@ -318,6 +331,25 @@ export class Migrator {
       if (aPart !== bPart) return aPart - bPart;
     }
     return 0;
+  }
+
+  private async getEarlierPendingMigrations(
+    currentSchemaVersion: string,
+    migration: Migration,
+  ): Promise<Migration[]> {
+    const targetVersion = migration.maxSchemaVersion ?? migration.minSchemaVersion;
+    if (!targetVersion) return [];
+
+    const target = this.parseVersion(targetVersion);
+    const pending = await this.getPendingMigrations(currentSchemaVersion);
+    return pending.filter((other) => {
+      const otherVersion = other.maxSchemaVersion ?? other.minSchemaVersion;
+      return (
+        other.name !== migration.name &&
+        otherVersion !== undefined &&
+        this.compareVersions(this.parseVersion(otherVersion), target) < 0
+      );
+    });
   }
 
   private getLatestSchemaVersion(currentSchemaVersion: string, migrations: Migration[]): string {
