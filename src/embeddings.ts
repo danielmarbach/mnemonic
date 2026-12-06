@@ -1,3 +1,5 @@
+import { isIPv4 } from "node:net";
+
 import type {
   EmbeddingCompatibilityKey,
   EmbeddingDimensions,
@@ -117,9 +119,10 @@ function validateOllamaUrl(url: string): string {
     );
   }
   const host = parsed.hostname;
-  const isLocalhost = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  const isLocalhost = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
   const isPrivate =
-    /^10\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^192\.168\./.test(host);
+    isIPv4(host) &&
+    (/^10\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^192\.168\./.test(host));
   if (!isLocalhost && !isPrivate) {
     throw new OllamaUrlError(
       "OLLAMA_URL must resolve to a localhost or private-network address",
