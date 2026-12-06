@@ -90,6 +90,8 @@ export async function ensureBranchSynced(ctx: ServerContext, cwd?: string): Prom
 
   await Promise.all([
     ctx.vaultManager.main.git.sync().then(async (result) => {
+      // The pull may have replaced config.json.
+      ctx.configStore.invalidateCache();
       console.error(`[branch] Main vault sync: ${JSON.stringify(result)}`);
       const backfill = await backfillEmbeddingsAfterSync(
         ctx,
