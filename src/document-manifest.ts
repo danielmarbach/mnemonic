@@ -2,6 +2,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import { xxh128 } from "./hashing.js";
 import { attempt } from "./error-utils.js";
+import { writeFileAtomically } from "./atomic-write.js";
 
 /**
  * Persisted metadata for a document-source generation, written at the end of a
@@ -92,17 +93,7 @@ export function resolveManifestPath(docSourceBase: string, attachmentId: string)
 export async function writeManifest(dir: string, manifest: PersistedManifest): Promise<void> {
   await fs.mkdir(dir, { recursive: true });
   const filePath = path.join(dir, "manifest.json");
-  const tmpPath = path.join(
-    dir,
-    `manifest.json.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-  );
-  await fs.writeFile(tmpPath, JSON.stringify(manifest, null, 2), "utf-8");
-  const renameResult = await attempt("manifest:rename", () => fs.rename(tmpPath, filePath));
-  if (!renameResult.ok) {
-    // Clean up orphaned temp file, then re-throw so the caller sees the error.
-    await attempt("manifest:cleanup-tmp", () => fs.unlink(tmpPath));
-    throw renameResult.error;
-  }
+  await writeFileAtomically(filePath, JSON.stringify(manifest, null, 2));
 }
 
 /**
