@@ -26,6 +26,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - Vault commits honor `GIT_AUTHOR_*` and `GIT_COMMITTER_*` from the launcher environment again, so automation can set the commit identity per run. The `simple-git` 4 upgrade had silently dropped them; other `GIT_*` variables stay filtered ([#419](https://github.com/danielmarbach/mnemonic/issues/419), [#420](https://github.com/danielmarbach/mnemonic/pull/420)) - A contribution from @boblangley
 - Reading a note never executes code. A note whose front matter opened with `---js` or `---javascript` was evaluated as JavaScript when any tool read it, so a note pulled from a remote or an attached repository could run code as the server. Such notes are now skipped like other malformed notes.
 - A note body that starts with a `---` block is stored as written. Writing such a note moved the block into the note's frontmatter, which dropped it from the body and let its keys (`project`, `role`, `alwaysLoad`, `relatedTo`, ...) overwrite or add note metadata.
+- A note whose `title` or `tags` are not text (for example a hand-edited `title: 2024` or `tags: 5`) no longer makes `list`, `recall`, `get`, `recent_memories`, `discover_tags`, `consolidate` and `project_memory_summary` fail for the whole vault. Scalar values are read as text and anything else is ignored.
 
 ## [1.0.0] - 2026-10-16
 

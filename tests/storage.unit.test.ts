@@ -283,6 +283,42 @@ Body`;
       expect(read?.alwaysLoad).toBe(true);
     });
 
+    it.each([
+      { frontmatterTitle: "2024", frontmatterTags: "5", title: "2024", tags: ["5"] },
+      { frontmatterTitle: "true", frontmatterTags: "foo", title: "true", tags: ["foo"] },
+      {
+        frontmatterTitle: "[a, b]",
+        frontmatterTags: "[2024, q3, true]",
+        title: "malformed-fm",
+        tags: ["2024", "q3", "true"],
+      },
+      { frontmatterTitle: "{a: 1}", frontmatterTags: "{a: 1}", title: "malformed-fm", tags: [] },
+      {
+        frontmatterTitle: "",
+        frontmatterTags: "[a, [b], null, {c: 1}]",
+        title: "malformed-fm",
+        tags: ["a"],
+      },
+    ])(
+      "should normalize title $frontmatterTitle and tags $frontmatterTags to declared types",
+      async ({ frontmatterTitle, frontmatterTags, title, tags }) => {
+        const notesDir = path.join(tempDir, "notes");
+        await fs.writeFile(
+          path.join(notesDir, "malformed-fm.md"),
+          `---\ntitle: ${frontmatterTitle}\ntags: ${frontmatterTags}\n---\n\nBody`,
+          "utf-8",
+        );
+
+        const full = await storage.readNote("malformed-fm" as MemoryId);
+        const metadata = await storage.readNoteMetadata("malformed-fm" as MemoryId);
+
+        expect(full?.title).toBe(title);
+        expect(full?.tags).toEqual(tags);
+        expect(metadata?.title).toBe(title);
+        expect(metadata?.tags).toEqual(tags);
+      },
+    );
+
     it("should treat unsupported role, importance, and alwaysLoad values as absent", async () => {
       const notesDir = path.join(tempDir, "notes");
       const content = `---
