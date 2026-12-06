@@ -14,6 +14,19 @@ import {
   ensureBuiltEntryPointReady,
 } from "./helpers/mcp.js";
 
+function attachmentIdOf(structuredContent: Record<string, unknown> | undefined): string {
+  const attachment = structuredContent?.attachment;
+  if (
+    typeof attachment === "object" &&
+    attachment !== null &&
+    "attachmentId" in attachment &&
+    typeof attachment.attachmentId === "string"
+  ) {
+    return attachment.attachmentId;
+  }
+  throw new Error("add_attachment response has no attachment.attachmentId");
+}
+
 async function createAttachmentFixture() {
   const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-att-vault-"));
   const repoDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-att-repo-"));
@@ -186,6 +199,99 @@ describe("attached vault integration", () => {
         );
 
         expect(result.text).toContain("vault attachment added");
+      } finally {
+        await embeddingServer.close();
+      }
+    }, 60000);
+
+    it("keeps the attachmentId when a vault attachment is re-added with a different branch", async () => {
+      const { vaultDir, repoDir, attachedDir } = await createAttachmentFixture();
+      await execFileAsync("git", ["branch", "release"], { cwd: attachedDir });
+      const embeddingServer = await startFakeEmbeddingServer();
+      const options = { ollamaUrl: embeddingServer.url, disableGit: false };
+
+      try {
+        const first = await callLocalMcpResponse(
+          vaultDir,
+          "add_attachment",
+          { cwd: repoDir, localPath: attachedDir, branch: "main" },
+          options,
+        );
+        const firstId = attachmentIdOf(first.structuredContent);
+        expect(firstId).not.toBe("");
+
+        const second = await callLocalMcpResponse(
+          vaultDir,
+          "add_attachment",
+          { cwd: repoDir, localPath: attachedDir, branch: "release" },
+          options,
+        );
+
+        expect(second.structuredContent?.attachment).toMatchObject({ branch: "release" });
+        expect(attachmentIdOf(second.structuredContent)).toBe(firstId);
+      } finally {
+        await embeddingServer.close();
+      }
+    }, 60000);
+
+    it("keeps the attachmentId when a document-source attachment is re-added with a different include", async () => {
+      const { vaultDir, repoDir, attachedDir } = await createAttachmentFixture();
+      const embeddingServer = await startFakeEmbeddingServer();
+      const options = { ollamaUrl: embeddingServer.url, disableGit: false };
+
+      try {
+        const first = await callLocalMcpResponse(
+          vaultDir,
+          "add_attachment",
+          { cwd: repoDir, localPath: attachedDir, kind: "document-source", include: ["**/*.md"] },
+          options,
+        );
+        const firstId = attachmentIdOf(first.structuredContent);
+
+        const second = await callLocalMcpResponse(
+          vaultDir,
+          "add_attachment",
+          {
+            cwd: repoDir,
+            localPath: attachedDir,
+            kind: "document-source",
+            include: ["docs/**/*.md"],
+          },
+          options,
+        );
+
+        expect(second.structuredContent?.attachment).toMatchObject({
+          include: ["docs/**/*.md"],
+        });
+        expect(attachmentIdOf(second.structuredContent)).toBe(firstId);
+      } finally {
+        await embeddingServer.close();
+      }
+    }, 60000);
+
+    it("generates a new attachmentId when the kind of an existing attachment changes", async () => {
+      const { vaultDir, repoDir, attachedDir } = await createAttachmentFixture();
+      const embeddingServer = await startFakeEmbeddingServer();
+      const options = { ollamaUrl: embeddingServer.url, disableGit: false };
+
+      try {
+        const first = await callLocalMcpResponse(
+          vaultDir,
+          "add_attachment",
+          { cwd: repoDir, localPath: attachedDir },
+          options,
+        );
+        const firstId = attachmentIdOf(first.structuredContent);
+
+        const second = await callLocalMcpResponse(
+          vaultDir,
+          "add_attachment",
+          { cwd: repoDir, localPath: attachedDir, kind: "document-source" },
+          options,
+        );
+
+        expect(second.structuredContent?.attachment).toMatchObject({ kind: "document-source" });
+        expect(attachmentIdOf(second.structuredContent)).not.toBe(firstId);
       } finally {
         await embeddingServer.close();
       }
