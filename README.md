@@ -94,7 +94,7 @@ Published to the public npm registry. No authentication required.
 npm install @danielmarbach/mnemonic-mcp
 
 # Specific release
-npm install @danielmarbach/mnemonic-mcp@1.0.0
+npm install @danielmarbach/mnemonic-mcp@1.1.0
 ```
 
 ### Bundled skills
@@ -167,7 +167,7 @@ Pre-built images for `linux/amd64` and `linux/arm64`:
 docker pull danielmarbach/mnemonic-mcp:latest
 
 # Or a specific version
-docker pull danielmarbach/mnemonic-mcp:1.0.0
+docker pull danielmarbach/mnemonic-mcp:1.1.0
 ```
 
 ## MCP client config
