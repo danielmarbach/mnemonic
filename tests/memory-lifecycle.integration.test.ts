@@ -18,7 +18,7 @@ import { writeFile } from "fs/promises";
 
 import matter from "gray-matter";
 
-import { ConsolidateResultSchema } from "../src/structured-content.js";
+import { ConsolidateResultSchema, ListResultSchema } from "../src/structured-content.js";
 
 describe("memory-lifecycle", () => {
   it("supports global remember and forget with git disabled", async () => {
@@ -58,6 +58,98 @@ describe("memory-lifecycle", () => {
       await embeddingServer.close();
     }
   }, 15000);
+
+  it("keeps tools working when a note file has a non-string title and scalar tags", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+    tempDirs.push(vaultDir);
+    const embeddingServer = await startFakeEmbeddingServer();
+    const options = { ollamaUrl: embeddingServer.url };
+
+    try {
+      const goodId = extractRememberedId(
+        await callLocalMcp(
+          vaultDir,
+          "remember",
+          {
+            title: "Healthy note",
+            content: "A well-formed note next to a hand-edited one.",
+            tags: ["healthy"],
+            scope: "global",
+            summary: "Create healthy note",
+          },
+          options,
+        ),
+      );
+      await writeFile(
+        path.join(vaultDir, "notes", "hand-edited.md"),
+        "---\ntitle: 2024\ntags: 5\n---\n\nHand-edited body.",
+        "utf-8",
+      );
+
+      const list = await callLocalMcpResponse(vaultDir, "list", { scope: "global" }, options);
+      const listed = ListResultSchema.parse(list.structuredContent);
+      expect(listed.notes.map((note) => note.id)).toEqual(
+        expect.arrayContaining([goodId, "hand-edited"]),
+      );
+      expect(listed.notes.find((note) => note.id === "hand-edited")?.title).toBe("2024");
+
+      const recent = await callLocalMcpResponse(vaultDir, "recent_memories", {}, options);
+      expect(recent.text).toContain(goodId);
+
+      const recalled = await callLocalMcpResponse(
+        vaultDir,
+        "recall",
+        { query: "Healthy note", scope: "global" },
+        options,
+      );
+      expect(recalled.text).toContain(goodId);
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 30000);
+
+  it("forgets a note and keeps listing when notes/ holds a file that is not a note", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+    tempDirs.push(vaultDir);
+    const embeddingServer = await startFakeEmbeddingServer();
+    const options = { ollamaUrl: embeddingServer.url };
+
+    try {
+      const rememberNote = async (title: string) =>
+        extractRememberedId(
+          await callLocalMcp(
+            vaultDir,
+            "remember",
+            {
+              title,
+              content: `${title} body.`,
+              tags: ["stray-file"],
+              scope: "global",
+              summary: `Create ${title}`,
+            },
+            options,
+          ),
+        );
+      const forgottenId = await rememberNote("Note to forget");
+      const keptId = await rememberNote("Note to keep");
+      await writeFile(
+        path.join(vaultDir, "notes", `${keptId} (conflicted copy).md`),
+        "---\ntitle: Sync conflict copy\n---\n\nNot a note.",
+        "utf-8",
+      );
+
+      const forget = await callLocalMcpResponse(vaultDir, "forget", { id: forgottenId }, options);
+      expect(forget.text).toContain(`Forgotten '${forgottenId}'`);
+      await expect(stat(path.join(vaultDir, "notes", `${forgottenId}.md`))).rejects.toThrow();
+
+      const list = await callLocalMcpResponse(vaultDir, "list", { scope: "global" }, options);
+      expect(ListResultSchema.parse(list.structuredContent).notes.map((note) => note.id)).toEqual([
+        keptId,
+      ]);
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 30000);
 
   it("returns structured persistence details for remember without extra verification calls", async () => {
     const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));

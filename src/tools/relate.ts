@@ -30,6 +30,7 @@ import {
 } from "../helpers/persistence.js";
 import { invalidateActiveProjectCache } from "../cache.js";
 import { guardIdsAgainstDocumentSourceMutation } from "../mutation-guard.js";
+import { queuedMutation } from "../helpers/mutation-queue.js";
 
 /**
  * Relationship direction conventions (see vault note
@@ -126,373 +127,381 @@ export function registerRelateTool(server: McpServer, ctx: ServerContext): void 
       }),
       outputSchema: RelateResultSchema,
     },
-    async (
-      {
-        fromId,
-        toId,
-        type,
-        bidirectional,
-        cwd,
-        allowProtectedBranch: allowProtectedBranchArg = false,
-      },
-      requestCtx,
-    ) => {
-      const branchConsent = readProtectedBranchConsentState(requestCtx);
-      const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
-      await ensureBranchSynced(ctx, cwd);
-      guardIdsAgainstDocumentSourceMutation([fromId, toId], "relate");
-      const project = await resolveProject(ctx, cwd);
-      const projectId = project?.id;
-      if (projectId) await ensureAttachmentsLoaded(ctx, projectId);
+    queuedMutation(
+      async (
+        {
+          fromId,
+          toId,
+          type,
+          bidirectional,
+          cwd,
+          allowProtectedBranch: allowProtectedBranchArg = false,
+        },
+        requestCtx,
+      ) => {
+        const branchConsent = readProtectedBranchConsentState(requestCtx);
+        const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
+        await ensureBranchSynced(ctx, cwd);
+        guardIdsAgainstDocumentSourceMutation([fromId, toId], "relate");
+        const project = await resolveProject(ctx, cwd);
+        const projectId = project?.id;
+        if (projectId) await ensureAttachmentsLoaded(ctx, projectId);
 
-      const [foundFrom, foundTo] = await Promise.all([
-        ctx.vaultManager.findNote(fromId, cwd, { mutable: true, projectId }),
-        ctx.vaultManager.findNote(toId, cwd, { mutable: true, projectId }),
-      ]);
-      if (!foundFrom) {
-        const foundFromAny = await ctx.vaultManager.findNote(fromId, cwd, {
-          mutable: false,
-          projectId,
-        });
-        if (foundFromAny) {
-          return {
-            content: [
-              { type: "text", text: attachedVaultErrorMessage(fromId, foundFromAny.vault) },
-            ],
-            isError: true,
-          };
-        }
-        return {
-          content: [{ type: "text", text: `No memory found with id '${fromId}'` }],
-          isError: true,
-        };
-      }
-      if (!foundTo) {
-        const foundToAny = await ctx.vaultManager.findNote(toId, cwd, {
-          mutable: false,
-          projectId,
-        });
-        if (foundToAny) {
-          return {
-            content: [{ type: "text", text: attachedVaultErrorMessage(toId, foundToAny.vault) }],
-            isError: true,
-          };
-        }
-        return {
-          content: [{ type: "text", text: `No memory found with id '${toId}'` }],
-          isError: true,
-        };
-      }
-
-      const { note: fromNote, vault: fromVault } = foundFrom;
-      const { note: toNote, vault: toVault } = foundTo;
-
-      if (fromId === toId) {
-        return {
-          content: [{ type: "text", text: "Cannot relate a memory to itself." }],
-          isError: true,
-        };
-      }
-
-      const now = isoDateString(new Date().toISOString());
-      const crossVault = fromVault.storage.vaultPath !== toVault.storage.vaultPath;
-      const toVaultPath = crossVault ? toVault.storage.vaultPath : undefined;
-      const fromVaultPath = crossVault ? fromVault.storage.vaultPath : undefined;
-
-      const symmetric = type === SYMMETRIC_RELATIONSHIP_TYPE;
-      const passiveSupersedes = type === PASSIVE_SUPERSEDES_TYPE;
-      const effectiveBidirectional = symmetric && bidirectional === true;
-
-      // ── Build the mutation plan ───────────────────────────────────────────
-      // Every downstream step (branch pre-checks, writes, retry reconciliation,
-      // commit metadata, result) is derived from this plan so the tool never
-      // assumes a specific note carries the edge.
-      const writes: RelationWrite[] = [];
-
-      if (symmetric) {
-        if (!hasRelationship(fromNote.relatedTo, toId, type, toVaultPath)) {
-          writes.push({
-            note: fromNote,
-            vault: fromVault,
-            noteId: fromId,
-            other: { id: toId, title: toNote.title, projectName: toNote.projectName },
-            relationship: {
-              id: memoryId(toId),
-              type,
-              ...(toVaultPath ? { vaultPath: toVaultPath } : {}),
-            },
+        const [foundFrom, foundTo] = await Promise.all([
+          ctx.vaultManager.findNote(fromId, cwd, { mutable: true, projectId }),
+          ctx.vaultManager.findNote(toId, cwd, { mutable: true, projectId }),
+        ]);
+        if (!foundFrom) {
+          const foundFromAny = await ctx.vaultManager.findNote(fromId, cwd, {
+            mutable: false,
+            projectId,
           });
-        }
-        if (
-          effectiveBidirectional &&
-          !hasRelationship(toNote.relatedTo, fromId, type, fromVaultPath)
-        ) {
-          writes.push({
-            note: toNote,
-            vault: toVault,
-            noteId: toId,
-            other: { id: fromId, title: fromNote.title, projectName: fromNote.projectName },
-            relationship: {
-              id: memoryId(fromId),
-              type,
-              ...(fromVaultPath ? { vaultPath: fromVaultPath } : {}),
-            },
-          });
-        }
-      } else if (passiveSupersedes) {
-        // The edge is stored on the superseded (`toId`) note. Refuse writes
-        // that would create an ambiguous or self-contradictory supersession:
-        if (hasRelationship(fromNote.relatedTo, toId, type, toVaultPath)) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `\`${fromId}\` already carries a '${type}' edge to \`${toId}\` (mutual pair). Use 'unrelate' to remove the existing edge first.`,
-              },
-            ],
-            isError: true,
-          };
-        }
-        const existingSuperseder = (toNote.relatedTo ?? []).find(
-          (r) => r.type === PASSIVE_SUPERSEDES_TYPE && r.id !== fromId,
-        );
-        if (existingSuperseder) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `\`${toId}\` is already superseded by \`${existingSuperseder.id}\`; a note can have at most one superseder. Unrelate that edge first if this supersession should be replaced.`,
-              },
-            ],
-            isError: true,
-          };
-        }
-        if (!hasRelationship(toNote.relatedTo, fromId, type, fromVaultPath)) {
-          writes.push({
-            note: toNote,
-            vault: toVault,
-            noteId: toId,
-            other: { id: fromId, title: fromNote.title, projectName: fromNote.projectName },
-            relationship: {
-              id: memoryId(fromId),
-              type,
-              ...(fromVaultPath ? { vaultPath: fromVaultPath } : {}),
-            },
-          });
-        }
-      } else {
-        // Forward-only directional types: edge stored on `from` (`{ id: to }`).
-        // Refuse if the reverse same-type edge already exists on `to` (would
-        // complete a mutual pair from legacy buggy data).
-        if (hasRelationship(toNote.relatedTo, fromId, type, fromVaultPath)) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `\`${toId}\` already carries a '${type}' edge back to \`${fromId}\` (mutual pair). Use 'unrelate' to remove the existing edge first.`,
-              },
-            ],
-            isError: true,
-          };
-        }
-        if (!hasRelationship(fromNote.relatedTo, toId, type, toVaultPath)) {
-          writes.push({
-            note: fromNote,
-            vault: fromVault,
-            noteId: fromId,
-            other: { id: toId, title: toNote.title, projectName: toNote.projectName },
-            relationship: {
-              id: memoryId(toId),
-              type,
-              ...(toVaultPath ? { vaultPath: toVaultPath } : {}),
-            },
-          });
-        }
-      }
-
-      // Pre-check branch protection for every vault the plan will mutate
-      const mutableVaults = new Set(writes.map((write) => write.vault));
-      const preChecks = await Promise.all(
-        Array.from(mutableVaults).map((vault) =>
-          checkVaultProtectedBranch({
-            ctx,
-            vault,
-            allowProtectedBranch,
-            toolName: "relate",
-            noteProjectId:
-              vault === fromVault ? (fromNote.project ?? undefined) : (toNote.project ?? undefined),
-          }),
-        ),
-      );
-      for (const check of preChecks) {
-        if (check.blocked) {
-          if (branchConsent === "denied") {
+          if (foundFromAny) {
             return {
-              content: [{ type: "text", text: check.message }],
+              content: [
+                { type: "text", text: attachedVaultErrorMessage(fromId, foundFromAny.vault) },
+              ],
               isError: true,
             };
           }
-          return protectedBranchDecision(requestCtx, check);
+          return {
+            content: [{ type: "text", text: `No memory found with id '${fromId}'` }],
+            isError: true,
+          };
         }
-      }
+        if (!foundTo) {
+          const foundToAny = await ctx.vaultManager.findNote(toId, cwd, {
+            mutable: false,
+            projectId,
+          });
+          if (foundToAny) {
+            return {
+              content: [{ type: "text", text: attachedVaultErrorMessage(toId, foundToAny.vault) }],
+              isError: true,
+            };
+          }
+          return {
+            content: [{ type: "text", text: `No memory found with id '${toId}'` }],
+            isError: true,
+          };
+        }
 
-      // No writes: either the relationship already exists, or a previous
-      // attempt left uncommitted changes to reconcile.
-      if (writes.length === 0) {
-        const allVaults = new Set<{ vault: Vault; noteId: string }>([
-          { vault: fromVault, noteId: fromId },
-          ...(effectiveBidirectional || passiveSupersedes
-            ? [{ vault: toVault, noteId: toId }]
-            : []),
-        ]);
+        const { note: fromNote, vault: fromVault } = foundFrom;
+        const { note: toNote, vault: toVault } = foundTo;
 
-        for (const { vault, noteId } of allVaults) {
-          const pendingFiles = await ctx.vaultManager.getPendingNoteFiles(vault, [noteId]);
+        if (fromId === toId) {
+          return {
+            content: [{ type: "text", text: "Cannot relate a memory to itself." }],
+            isError: true,
+          };
+        }
 
-          if (pendingFiles.length > 0) {
-            // Commit the pending changes from previous failed attempt
-            const commitBody = formatCommitBody({
+        const now = isoDateString(new Date().toISOString());
+        const crossVault = fromVault.storage.vaultPath !== toVault.storage.vaultPath;
+        const toVaultPath = crossVault ? toVault.storage.vaultPath : undefined;
+        const fromVaultPath = crossVault ? fromVault.storage.vaultPath : undefined;
+
+        const symmetric = type === SYMMETRIC_RELATIONSHIP_TYPE;
+        const passiveSupersedes = type === PASSIVE_SUPERSEDES_TYPE;
+        const effectiveBidirectional = symmetric && bidirectional === true;
+
+        // ── Build the mutation plan ───────────────────────────────────────────
+        // Every downstream step (branch pre-checks, writes, retry reconciliation,
+        // commit metadata, result) is derived from this plan so the tool never
+        // assumes a specific note carries the edge.
+        const writes: RelationWrite[] = [];
+
+        if (symmetric) {
+          if (!hasRelationship(fromNote.relatedTo, toId, type, toVaultPath)) {
+            writes.push({
+              note: fromNote,
+              vault: fromVault,
               noteId: fromId,
-              noteTitle: fromNote.title,
-              projectName: fromNote.projectName,
-              relationship: { fromId, toId, type },
+              other: { id: toId, title: toNote.title, projectName: toNote.projectName },
+              relationship: {
+                id: memoryId(toId),
+                type,
+                ...(toVaultPath ? { vaultPath: toVaultPath } : {}),
+              },
             });
-            const commitMessage = `relate: ${fromNote.title} ↔ ${toNote.title}`;
-            const commitStatus = await commitVaultWithProtection({
+          }
+          if (
+            effectiveBidirectional &&
+            !hasRelationship(toNote.relatedTo, fromId, type, fromVaultPath)
+          ) {
+            writes.push({
+              note: toNote,
+              vault: toVault,
+              noteId: toId,
+              other: { id: fromId, title: fromNote.title, projectName: fromNote.projectName },
+              relationship: {
+                id: memoryId(fromId),
+                type,
+                ...(fromVaultPath ? { vaultPath: fromVaultPath } : {}),
+              },
+            });
+          }
+        } else if (passiveSupersedes) {
+          // The edge is stored on the superseded (`toId`) note. Refuse writes
+          // that would create an ambiguous or self-contradictory supersession:
+          if (hasRelationship(fromNote.relatedTo, toId, type, toVaultPath)) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `\`${fromId}\` already carries a '${type}' edge to \`${toId}\` (mutual pair). Use 'unrelate' to remove the existing edge first.`,
+                },
+              ],
+              isError: true,
+            };
+          }
+          const existingSuperseder = (toNote.relatedTo ?? []).find(
+            (r) => r.type === PASSIVE_SUPERSEDES_TYPE && r.id !== fromId,
+          );
+          if (existingSuperseder) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `\`${toId}\` is already superseded by \`${existingSuperseder.id}\`; a note can have at most one superseder. Unrelate that edge first if this supersession should be replaced.`,
+                },
+              ],
+              isError: true,
+            };
+          }
+          if (!hasRelationship(toNote.relatedTo, fromId, type, fromVaultPath)) {
+            writes.push({
+              note: toNote,
+              vault: toVault,
+              noteId: toId,
+              other: { id: fromId, title: fromNote.title, projectName: fromNote.projectName },
+              relationship: {
+                id: memoryId(fromId),
+                type,
+                ...(fromVaultPath ? { vaultPath: fromVaultPath } : {}),
+              },
+            });
+          }
+        } else {
+          // Forward-only directional types: edge stored on `from` (`{ id: to }`).
+          // Refuse if the reverse same-type edge already exists on `to` (would
+          // complete a mutual pair from legacy buggy data).
+          if (hasRelationship(toNote.relatedTo, fromId, type, fromVaultPath)) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `\`${toId}\` already carries a '${type}' edge back to \`${fromId}\` (mutual pair). Use 'unrelate' to remove the existing edge first.`,
+                },
+              ],
+              isError: true,
+            };
+          }
+          if (!hasRelationship(fromNote.relatedTo, toId, type, toVaultPath)) {
+            writes.push({
+              note: fromNote,
+              vault: fromVault,
+              noteId: fromId,
+              other: { id: toId, title: toNote.title, projectName: toNote.projectName },
+              relationship: {
+                id: memoryId(toId),
+                type,
+                ...(toVaultPath ? { vaultPath: toVaultPath } : {}),
+              },
+            });
+          }
+        }
+
+        // Pre-check branch protection for every vault the plan will mutate
+        const noteProjectIdForVault = (vault: Vault) =>
+          vault === fromVault ? (fromNote.project ?? undefined) : (toNote.project ?? undefined);
+        const mutableVaults = new Set(writes.map((write) => write.vault));
+        const preChecks = await Promise.all(
+          Array.from(mutableVaults).map((vault) =>
+            checkVaultProtectedBranch({
               ctx,
               vault,
-              commitMessage,
-              files: pendingFiles,
-              commitBody,
               allowProtectedBranch,
               toolName: "relate",
-            });
-
-            if (commitStatus.status === "committed") {
-              await pushAfterMutation(ctx, vault);
+              noteProjectId: noteProjectIdForVault(vault),
+            }),
+          ),
+        );
+        for (const check of preChecks) {
+          if (check.blocked) {
+            if (branchConsent === "denied") {
+              return {
+                content: [{ type: "text", text: check.message }],
+                isError: true,
+              };
             }
+            return protectedBranchDecision(requestCtx, check);
+          }
+        }
 
-            const retry = buildMutationRetryContract({
+        // No writes: either the relationship already exists, or a previous
+        // attempt left uncommitted changes to reconcile.
+        if (writes.length === 0) {
+          const allVaults = new Set<{ vault: Vault; noteId: string }>([
+            { vault: fromVault, noteId: fromId },
+            ...(effectiveBidirectional || passiveSupersedes
+              ? [{ vault: toVault, noteId: toId }]
+              : []),
+          ]);
+
+          for (const { vault, noteId } of allVaults) {
+            const pendingFiles = await ctx.vaultManager.getPendingNoteFiles(vault, [noteId]);
+
+            if (pendingFiles.length > 0) {
+              // Commit the pending changes from previous failed attempt
+              const commitBody = formatCommitBody({
+                noteId: fromId,
+                noteTitle: fromNote.title,
+                projectName: fromNote.projectName,
+                relationship: { fromId, toId, type },
+              });
+              const commitMessage = `relate: ${fromNote.title} ↔ ${toNote.title}`;
+              const commitStatus = await commitVaultWithProtection({
+                ctx,
+                vault,
+                commitMessage,
+                files: pendingFiles,
+                commitBody,
+                allowProtectedBranch,
+                toolName: "relate",
+                noteProjectId: noteProjectIdForVault(vault),
+              });
+
+              if (commitStatus.status === "committed") {
+                await pushAfterMutation(ctx, vault);
+              }
+
+              const retry = buildMutationRetryContract({
+                commit: commitStatus,
+                commitMessage,
+                commitBody,
+                files: pendingFiles,
+                cwd,
+                vault,
+                mutationApplied: true,
+                preferredRecovery: "rerun-tool-call-serial",
+              });
+
+              const structuredContent: RelateResult = {
+                action: "related",
+                fromId,
+                toId,
+                type,
+                bidirectional: effectiveBidirectional,
+                notesModified: pendingFiles.map((f: string) => path.basename(f, ".md")),
+                retry,
+              };
+
+              const retrySummary = formatRetrySummary(retry);
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: `Reconciled pending commit for relationship \`${fromId}\` ${effectiveBidirectional ? "↔" : "→"} \`${toId}\` (${type})${retrySummary ? `\n${retrySummary}` : ""}`,
+                  },
+                ],
+                structuredContent,
+              };
+            }
+          }
+
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Relationship already exists between '${fromId}' and '${toId}'`,
+              },
+            ],
+            isError: true,
+          };
+        }
+
+        // Apply writes (grouped by vault so same-vault notes share one commit)
+        const vaultChanges = new Map<Vault, string[]>();
+        for (const write of writes) {
+          await write.vault.storage.writeNote({
+            ...write.note,
+            relatedTo: [...(write.note.relatedTo ?? []), write.relationship],
+            updatedAt: now,
+          });
+          const files = vaultChanges.get(write.vault) ?? [];
+          files.push(ctx.vaultManager.noteRelPath(write.vault, write.noteId));
+          vaultChanges.set(write.vault, files);
+        }
+
+        const modifiedNoteIds: string[] = [];
+        let retry: MutationRetryContract | undefined;
+        for (const [vault, files] of vaultChanges) {
+          const write = writes.find((w) => w.vault === vault);
+          const commitBody = write
+            ? formatCommitBody({
+                noteId: write.noteId,
+                noteTitle: write.note.title,
+                projectName: write.note.projectName,
+                relationship: { fromId, toId, type },
+              })
+            : undefined;
+          const commitMessage = `relate: ${fromNote.title} ↔ ${toNote.title}`;
+          const commitStatus = await commitVaultWithProtection({
+            ctx,
+            vault,
+            commitMessage,
+            files,
+            commitBody,
+            allowProtectedBranch,
+            toolName: "relate",
+            noteProjectId: noteProjectIdForVault(vault),
+          });
+          if (!retry) {
+            retry = buildMutationRetryContract({
               commit: commitStatus,
               commitMessage,
               commitBody,
-              files: pendingFiles,
+              files,
               cwd,
               vault,
               mutationApplied: true,
               preferredRecovery: "rerun-tool-call-serial",
             });
-
-            const structuredContent: RelateResult = {
-              action: "related",
-              fromId,
-              toId,
-              type,
-              bidirectional: effectiveBidirectional,
-              notesModified: pendingFiles.map((f: string) => path.basename(f, ".md")),
-              retry,
-            };
-
-            const retrySummary = formatRetrySummary(retry);
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: `Reconciled pending commit for relationship \`${fromId}\` ${effectiveBidirectional ? "↔" : "→"} \`${toId}\` (${type})${retrySummary ? `\n${retrySummary}` : ""}`,
-                },
-              ],
-              structuredContent,
-            };
           }
+          if (commitStatus.status === "committed") {
+            await pushAfterMutation(ctx, vault);
+          }
+          modifiedNoteIds.push(...files.map((f) => path.basename(f, ".md")));
         }
 
+        const dirStr = effectiveBidirectional ? "↔" : "→";
+        const structuredContent: RelateResult = {
+          action: "related",
+          fromId,
+          toId,
+          type,
+          bidirectional: effectiveBidirectional,
+          notesModified: modifiedNoteIds,
+          retry,
+        };
+
+        const retrySummary = formatRetrySummary(retry);
+        invalidateActiveProjectCache();
+        const supersededHint =
+          passiveSupersedes && modifiedNoteIds.length > 0
+            ? ` (\`${toId}\` is now marked as superseded by \`${fromId}\` and is a prune-superseded candidate)`
+            : "";
         return {
           content: [
-            { type: "text", text: `Relationship already exists between '${fromId}' and '${toId}'` },
+            {
+              type: "text",
+              text: `Linked \`${fromId}\` ${dirStr} \`${toId}\` (${type})${supersededHint}${retrySummary ? `\n${retrySummary}` : ""}`,
+            },
           ],
-          isError: true,
+          structuredContent,
         };
-      }
-
-      // Apply writes (grouped by vault so same-vault notes share one commit)
-      const vaultChanges = new Map<Vault, string[]>();
-      for (const write of writes) {
-        await write.vault.storage.writeNote({
-          ...write.note,
-          relatedTo: [...(write.note.relatedTo ?? []), write.relationship],
-          updatedAt: now,
-        });
-        const files = vaultChanges.get(write.vault) ?? [];
-        files.push(ctx.vaultManager.noteRelPath(write.vault, write.noteId));
-        vaultChanges.set(write.vault, files);
-      }
-
-      const modifiedNoteIds: string[] = [];
-      let retry: MutationRetryContract | undefined;
-      for (const [vault, files] of vaultChanges) {
-        const write = writes.find((w) => w.vault === vault);
-        const commitBody = write
-          ? formatCommitBody({
-              noteId: write.noteId,
-              noteTitle: write.note.title,
-              projectName: write.note.projectName,
-              relationship: { fromId, toId, type },
-            })
-          : undefined;
-        const commitMessage = `relate: ${fromNote.title} ↔ ${toNote.title}`;
-        const commitStatus = await commitVaultWithProtection({
-          ctx,
-          vault,
-          commitMessage,
-          files,
-          commitBody,
-          allowProtectedBranch,
-          toolName: "relate",
-        });
-        if (!retry) {
-          retry = buildMutationRetryContract({
-            commit: commitStatus,
-            commitMessage,
-            commitBody,
-            files,
-            cwd,
-            vault,
-            mutationApplied: true,
-            preferredRecovery: "rerun-tool-call-serial",
-          });
-        }
-        if (commitStatus.status === "committed") {
-          await pushAfterMutation(ctx, vault);
-        }
-        modifiedNoteIds.push(...files.map((f) => path.basename(f, ".md")));
-      }
-
-      const dirStr = effectiveBidirectional ? "↔" : "→";
-      const structuredContent: RelateResult = {
-        action: "related",
-        fromId,
-        toId,
-        type,
-        bidirectional: effectiveBidirectional,
-        notesModified: modifiedNoteIds,
-        retry,
-      };
-
-      const retrySummary = formatRetrySummary(retry);
-      invalidateActiveProjectCache();
-      const supersededHint =
-        passiveSupersedes && modifiedNoteIds.length > 0
-          ? ` (\`${toId}\` is now marked as superseded by \`${fromId}\` and is a prune-superseded candidate)`
-          : "";
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Linked \`${fromId}\` ${dirStr} \`${toId}\` (${type})${supersededHint}${retrySummary ? `\n${retrySummary}` : ""}`,
-          },
-        ],
-        structuredContent,
-      };
-    },
+      },
+    ),
   );
 }

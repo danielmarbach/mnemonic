@@ -47,6 +47,8 @@ import {
   storageLabel,
   addVaultChange,
   attachedVaultErrorMessage,
+  findVaultsReferencingNoteIds,
+  resolveVaultProjectId,
   removeRelationshipsToNoteIds as removeRelationshipsToNoteIdsFromModule,
 } from "../helpers/vault.js";
 import { toProjectRef } from "../helpers/project.js";
@@ -75,7 +77,7 @@ async function commitVaultWithProtection(
   commitBody: string | undefined,
   allowProtectedBranch: boolean,
   toolName: string,
-  noteProjectId?: string,
+  noteProjectId: string | undefined,
 ): Promise<CommitResult> {
   return commitVaultWithProtectionFromModule({
     ctx,
@@ -91,6 +93,18 @@ async function commitVaultWithProtection(
 
 async function pushAfterMutation(ctx: ServerContext, vault: Vault) {
   return pushAfterMutationFromModule(ctx, vault);
+}
+
+async function resolveProjectIdByVault(
+  ctx: ServerContext,
+  vaults: Iterable<Vault>,
+  fallbackProjectId: string | undefined,
+): Promise<Map<Vault, string | undefined>> {
+  const projectIdByVault = new Map<Vault, string | undefined>();
+  for (const vault of vaults) {
+    projectIdByVault.set(vault, await resolveVaultProjectId(ctx, vault, fallbackProjectId));
+  }
+  return projectIdByVault;
 }
 
 async function removeRelationshipsToNoteIds(ctx: ServerContext, noteIds: string[]) {
@@ -358,6 +372,7 @@ async function applyConsolidationMode(
 async function commitVaultMergeChanges(
   ctx: ServerContext,
   vaultChanges: Map<Vault, string[]>,
+  projectIdByVault: ReadonlyMap<Vault, string | undefined>,
   targetVault: Vault,
   targetId: string,
   targetTitle: string,
@@ -411,6 +426,7 @@ async function commitVaultMergeChanges(
       commitBody,
       allowProtectedBranch,
       "consolidate",
+      projectIdByVault.get(vault),
     );
     const pushStatus =
       commitStatus.status === "committed"
@@ -520,14 +536,20 @@ export async function executeMerge(
   // Pre-check protected branches for vaults we are about to modify
   const declinedBranchConsent =
     requestCtx !== undefined && readProtectedBranchConsentState(requestCtx) === "denied";
-  const vaultsToCheck = new Set<Vault>([targetVault, ...sourceEntries.map((e) => e.vault)]);
-  for (const vault of vaultsToCheck) {
+  const cleanupVaults =
+    consolidationMode === "delete" ? await findVaultsReferencingNoteIds(ctx, sourceIds) : [];
+  const projectIdByVault = await resolveProjectIdByVault(
+    ctx,
+    new Set<Vault>([targetVault, ...sourceEntries.map((e) => e.vault), ...cleanupVaults]),
+    project?.id,
+  );
+  for (const [vault, vaultProjectId] of projectIdByVault) {
     const protectedBranchCheck = await checkVaultProtectedBranch({
       ctx,
       vault,
       allowProtectedBranch,
       toolName: "consolidate",
-      noteProjectId: project?.id,
+      noteProjectId: vaultProjectId,
     });
     if (protectedBranchCheck.blocked) {
       const structuredContent: ConsolidateResult = {
@@ -586,6 +608,7 @@ export async function executeMerge(
   } = await commitVaultMergeChanges(
     ctx,
     vaultChanges,
+    projectIdByVault,
     targetVault,
     targetId,
     targetTitle,
@@ -1349,20 +1372,17 @@ export async function pruneSuperseded(
     const entry = entryById.get(id);
     if (entry) mutableVaultsToCheck.add(entry.vault);
   }
-  for (const vault of ctx.vaultManager.allKnownVaultsMutable()) {
-    const notes = await vault.storage.listNotes();
-    const referencesPruned = notes.some((note) =>
-      (note.relatedTo ?? []).some((rel) => pruneable.has(rel.id)),
-    );
-    if (referencesPruned) mutableVaultsToCheck.add(vault);
+  for (const vault of await findVaultsReferencingNoteIds(ctx, pruneable)) {
+    mutableVaultsToCheck.add(vault);
   }
-  for (const vault of mutableVaultsToCheck) {
+  const projectIdByVault = await resolveProjectIdByVault(ctx, mutableVaultsToCheck, project?.id);
+  for (const [vault, vaultProjectId] of projectIdByVault) {
     const check = await checkVaultProtectedBranch({
       ctx,
       vault,
       allowProtectedBranch,
       toolName: "consolidate",
-      noteProjectId: project?.id,
+      noteProjectId: vaultProjectId,
     });
     if (check.blocked) {
       const structuredContent: ConsolidateResult = {
@@ -1434,6 +1454,7 @@ export async function pruneSuperseded(
       commitBody,
       allowProtectedBranch,
       "consolidate",
+      projectIdByVault.get(vault),
     );
     if (!retry) {
       retry = buildMutationRetryContract({

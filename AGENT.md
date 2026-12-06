@@ -369,6 +369,7 @@ Skills are loaded via the `skill` tool and extend agent capabilities with specia
 | `OLLAMA_URL` | `http://localhost:11434` | Ollama server |
 | `EMBED_MODEL` | `nomic-embed-text-v2-moe` | Embedding model |
 | `EMBED_MAX_CHUNK_CHARS` | `4000` | Max chars per document-source chunk (200–100000); non-default invalidates chunk generations |
+| `EMBED_TIMEOUT_MS` | `120000` | Per-request embedding timeout (1000–600000 ms); a timed-out embed is skipped like any other embedding failure |
 | `DISABLE_GIT` | `false` | Skip git ops if `"true"` |
 | `MNEMONIC_TOOLSET` | `full` | `core` registers only recall, get, remember, update, relate, list, sync, project_memory_summary and consolidate; unknown values fall back to `full` |
 

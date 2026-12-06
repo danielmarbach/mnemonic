@@ -11,6 +11,8 @@ import {
   isoDateString,
   memoryId,
 } from "../src/brands.js";
+import { EmbeddingConfigurationError, OllamaUrlError } from "../src/domain-errors.js";
+import { startHangingEmbeddingServer } from "./helpers/hanging-embedding-server.js";
 import { Storage, type EmbeddingRecord, type Note } from "../src/storage.js";
 import {
   checkEmbeddingCompatibility,
@@ -377,6 +379,30 @@ describe("embedding provider configuration", () => {
     expect(config.model).toBe("nomic-embed-text-v2-moe");
   });
 
+  it.each([
+    "http://localhost:11434",
+    "http://127.0.0.1:11434",
+    "http://[::1]:11434",
+    "http://10.1.2.3:11434",
+    "http://172.16.0.5:11434",
+    "http://172.31.255.255:11434",
+    "http://192.168.1.10:11434",
+  ])("accepts the loopback or private OLLAMA_URL %s", (url) => {
+    expect(resolveEmbeddingProviderConfig({ OLLAMA_URL: url }).baseUrl).toBe(url);
+  });
+
+  it.each([
+    "http://10.attacker.example.com:11434",
+    "http://172.16.evil.com",
+    "http://192.168.evil.com",
+    "http://8.8.8.8:11434",
+    "http://172.32.0.1:11434",
+    "http://[2001:db8::1]:11434",
+    "ftp://localhost:11434",
+  ])("rejects the non-local OLLAMA_URL %s", (url) => {
+    expect(() => resolveEmbeddingProviderConfig({ OLLAMA_URL: url })).toThrow(OllamaUrlError);
+  });
+
   it("treats empty base URLs and API keys as unset for hosted providers", () => {
     const openai = resolveEmbeddingProviderConfig({
       EMBED_PROVIDER: "openai",
@@ -407,6 +433,43 @@ describe("embedding provider configuration", () => {
     expect(gemini.baseUrl).toBe("https://generativelanguage.googleapis.com");
   });
 
+  it("defaults EMBED_TIMEOUT_MS to 120 seconds and treats an empty value as unset", () => {
+    expect(resolveEmbeddingProviderConfig({}).timeoutMs).toBe(120_000);
+    expect(resolveEmbeddingProviderConfig({ EMBED_TIMEOUT_MS: "" }).timeoutMs).toBe(120_000);
+    expect(resolveEmbeddingProviderConfig({ EMBED_TIMEOUT_MS: " " }).timeoutMs).toBe(120_000);
+  });
+
+  it("accepts EMBED_TIMEOUT_MS within 1000 to 600000 for every provider", () => {
+    expect(resolveEmbeddingProviderConfig({ EMBED_TIMEOUT_MS: "1000" }).timeoutMs).toBe(1000);
+    expect(resolveEmbeddingProviderConfig({ EMBED_TIMEOUT_MS: "600000" }).timeoutMs).toBe(600_000);
+    expect(
+      resolveEmbeddingProviderConfig({
+        EMBED_PROVIDER: "openai",
+        OPENAI_API_KEY: "k",
+        EMBED_TIMEOUT_MS: "45000",
+      }).timeoutMs,
+    ).toBe(45_000);
+    expect(
+      resolveEmbeddingProviderConfig({
+        EMBED_PROVIDER: "gemini",
+        GEMINI_API_KEY: "k",
+        EMBED_TIMEOUT_MS: "45000",
+      }).timeoutMs,
+    ).toBe(45_000);
+  });
+
+  it.each(["999", "600001", "0", "-5", "1500.5", "slow", "1e3x"])(
+    "rejects EMBED_TIMEOUT_MS=%s",
+    (value) => {
+      expect(() => resolveEmbeddingProviderConfig({ EMBED_TIMEOUT_MS: value })).toThrow(
+        EmbeddingConfigurationError,
+      );
+      expect(() => resolveEmbeddingProviderConfig({ EMBED_TIMEOUT_MS: value })).toThrow(
+        /EMBED_TIMEOUT_MS must be an integer between 1000 and 600000/,
+      );
+    },
+  );
+
   it("still requires an API key when the key variable is empty", () => {
     expect(() =>
       resolveEmbeddingProviderConfig({ EMBED_PROVIDER: "openai", OPENAI_API_KEY: "" }),
@@ -415,6 +478,64 @@ describe("embedding provider configuration", () => {
       resolveEmbeddingProviderConfig({ EMBED_PROVIDER: "gemini", GEMINI_API_KEY: " " }),
     ).toThrow(/GEMINI_API_KEY is required/);
   });
+});
+
+describe("embedding request timeout", () => {
+  const hangingConfigs = [
+    ["ollama", (url: string) => ({ OLLAMA_URL: url })],
+    [
+      "openai-compatible",
+      (url: string) => ({
+        EMBED_PROVIDER: "openai-compatible",
+        EMBED_BASE_URL: url,
+        EMBED_MODEL: "local-model",
+      }),
+    ],
+    [
+      "gemini",
+      (url: string) => ({
+        EMBED_PROVIDER: "gemini",
+        GEMINI_BASE_URL: url,
+        GEMINI_API_KEY: "gemini-secret",
+      }),
+    ],
+  ] as const;
+
+  it.each(hangingConfigs)(
+    "rejects a %s request that never gets a response with the timeout error",
+    async (_provider, envFor) => {
+      const server = await startHangingEmbeddingServer();
+      closeServers.push(server.close);
+      const config = resolveEmbeddingProviderConfig({
+        ...envFor(server.url),
+        EMBED_TIMEOUT_MS: "1000",
+      });
+      const startedAt = Date.now();
+
+      await expect(createEmbeddingProvider(config).embed("hello")).rejects.toThrow(
+        /timed out after 1000 ms.*EMBED_TIMEOUT_MS/,
+      );
+
+      expect(Date.now() - startedAt).toBeLessThan(5000);
+    },
+    15_000,
+  );
+
+  it("rejects a response whose body stalls after the headers", async () => {
+    const server = await startHangingEmbeddingServer((res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.write('{"embeddings":[[0.1,');
+    });
+    closeServers.push(server.close);
+    const config = resolveEmbeddingProviderConfig({
+      OLLAMA_URL: server.url,
+      EMBED_TIMEOUT_MS: "1000",
+    });
+
+    await expect(createEmbeddingProvider(config).embed("hello")).rejects.toThrow(
+      /timed out after 1000 ms.*EMBED_TIMEOUT_MS/,
+    );
+  }, 15_000);
 });
 
 describe("OpenAI-compatible embedding provider", () => {

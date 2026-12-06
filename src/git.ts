@@ -3,7 +3,9 @@ import { debugLog } from "./error-utils.js";
 import { access } from "fs/promises";
 import path from "path";
 import { simpleGit, SimpleGit } from "simple-git";
+import { isoDateString, type ISO8601DateString } from "./brands.js";
 import { GitLockRetriesExhaustedError } from "./domain-errors.js";
+import { runExclusive } from "./concurrency.js";
 
 const mutationLocks = new Map<string, Promise<void>>();
 
@@ -37,6 +39,13 @@ export interface LastCommit {
   hash: string;
   message: string;
   timestamp: string;
+}
+
+export interface NoteHistoryDates {
+  /** Author date of the oldest commit that touched the file. */
+  firstAuthoredAt: ISO8601DateString;
+  /** Committer date of the newest commit that touched the file. */
+  lastCommittedAt: ISO8601DateString;
 }
 
 export interface CommitStats {
@@ -373,25 +382,8 @@ export class GitOps {
     });
   }
 
-  private async withMutationLock<T>(operation: () => Promise<T>): Promise<T> {
-    const previous = mutationLocks.get(this.gitRoot) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-
-    mutationLocks.set(this.gitRoot, current);
-
-    await previous;
-
-    try {
-      return await operation();
-    } finally {
-      release();
-      if (mutationLocks.get(this.gitRoot) === current) {
-        mutationLocks.delete(this.gitRoot);
-      }
-    }
+  private withMutationLock<T>(operation: () => Promise<T>): Promise<T> {
+    return runExclusive(mutationLocks, this.gitRoot, operation);
   }
 
   private async retryLockErrors<T>(operationName: string, operation: () => Promise<T>): Promise<T> {
@@ -440,6 +432,32 @@ export class GitOps {
       };
     } catch (err) {
       debugLog("git:last-commit", `failed: ${getErrorMessage(err)}`);
+      return null;
+    }
+  }
+
+  /** Null when the file has no git history or the repo is unavailable. */
+  async getNoteHistoryDates(filePath: string): Promise<NoteHistoryDates | null> {
+    if (!this.enabled) return null;
+    try {
+      const output = await this.git.raw(["log", "--follow", "--format=%aI%x09%cI", "--", filePath]);
+      const entries = output
+        .split("\n")
+        .map((line) => line.trim().split("\t"))
+        .flatMap(([authoredAt, committedAt]) => {
+          const authored = Date.parse(authoredAt ?? "");
+          const committed = Date.parse(committedAt ?? "");
+          return Number.isNaN(authored) || Number.isNaN(committed) ? [] : [{ authored, committed }];
+        });
+      const newest = entries[0];
+      const oldest = entries[entries.length - 1];
+      if (!newest || !oldest) return null;
+      return {
+        firstAuthoredAt: isoDateString(new Date(oldest.authored).toISOString()),
+        lastCommittedAt: isoDateString(new Date(newest.committed).toISOString()),
+      };
+    } catch (err) {
+      debugLog("git:note-history-dates", `failed: ${getErrorMessage(err)}`);
       return null;
     }
   }
@@ -557,6 +575,8 @@ export class GitOps {
       const diff = await this.git.raw([
         "diff",
         "--name-status",
+        "--no-renames",
+        "-z",
         sinceHash,
         "HEAD",
         "--",
@@ -567,18 +587,17 @@ export class GitOps {
       const deletedNoteIds: string[] = [];
       const prefix = `${this.notesRelDir}/`;
 
-      for (const line of diff.split("\n")) {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length < 2) continue;
-        const status = parts[0];
-        const filePath = parts[1];
+      const fields = diff.split("\0");
+      for (let i = 0; i + 1 < fields.length; i += 2) {
+        const status = fields[i];
+        const filePath = fields[i + 1];
         if (!status || !filePath || !filePath.endsWith(".md")) continue;
 
         const id = filePath.replace(prefix, "").replace(/\.md$/, "");
 
         if (status === "D") {
           deletedNoteIds.push(id);
-        } else if (status === "A" || status === "M" || status.startsWith("R")) {
+        } else if (status === "A" || status === "M") {
           pulledNoteIds.push(id);
         }
       }

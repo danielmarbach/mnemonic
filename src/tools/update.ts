@@ -33,6 +33,7 @@ import {
   getRecentSessionNoteAccesses,
   getSessionCachedNote,
   getRecentSessionAccessNote,
+  refreshRecentSessionNote,
 } from "../cache.js";
 import { NOTE_LIFECYCLES, NOTE_ROLES, type Note } from "../storage.js";
 import { guardIdsAgainstDocumentSourceMutation } from "../mutation-guard.js";
@@ -44,6 +45,7 @@ import {
   EntityRefSchema,
   type PersistenceStatus,
 } from "../structured-content.js";
+import { queuedMutation } from "../helpers/mutation-queue.js";
 
 function preprocessSemanticPatch(val: unknown): unknown {
   if (typeof val === "string") {
@@ -194,361 +196,368 @@ export function registerUpdateTool(server: McpServer, ctx: ServerContext): void 
       }),
       outputSchema: UpdateToolResultSchema,
     },
-    async (
-      {
-        id,
-        content,
-        semanticPatch,
-        title,
-        tags,
-        lifecycle,
-        role,
-        summary,
-        alwaysLoad,
-        cwd,
-        allowProtectedBranch: allowProtectedBranchArg = false,
-      },
-      requestCtx,
-    ) => {
-      const branchConsent = readProtectedBranchConsentState(requestCtx);
-      const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
-      await ensureBranchSynced(ctx, cwd);
-      guardIdsAgainstDocumentSourceMutation([id], "update");
-      const project = await resolveProject(ctx, cwd);
-      const projectId = project?.id;
-      if (projectId) await ensureAttachmentsLoaded(ctx, projectId);
+    queuedMutation(
+      async (
+        {
+          id,
+          content,
+          semanticPatch,
+          title,
+          tags,
+          lifecycle,
+          role,
+          summary,
+          alwaysLoad,
+          cwd,
+          allowProtectedBranch: allowProtectedBranchArg = false,
+        },
+        requestCtx,
+      ) => {
+        const branchConsent = readProtectedBranchConsentState(requestCtx);
+        const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
+        await ensureBranchSynced(ctx, cwd);
+        guardIdsAgainstDocumentSourceMutation([id], "update");
+        const project = await resolveProject(ctx, cwd);
+        const projectId = project?.id;
+        if (projectId) await ensureAttachmentsLoaded(ctx, projectId);
 
-      const found = await ctx.vaultManager.findNote(id, cwd, { mutable: true, projectId });
-      if (!found) {
-        const foundAny = await ctx.vaultManager.findNote(id, cwd, { mutable: false, projectId });
-        if (foundAny) {
+        const found = await ctx.vaultManager.findNote(id, cwd, { mutable: true, projectId });
+        if (!found) {
+          const foundAny = await ctx.vaultManager.findNote(id, cwd, { mutable: false, projectId });
+          if (foundAny) {
+            return {
+              content: [{ type: "text", text: attachedVaultErrorMessage(id, foundAny.vault) }],
+              isError: true,
+            };
+          }
           return {
-            content: [{ type: "text", text: attachedVaultErrorMessage(id, foundAny.vault) }],
+            content: [
+              { type: "text", text: `No memory found with id '${id}'${missingCwdHint(cwd)}` },
+            ],
             isError: true,
           };
         }
-        return {
-          content: [
-            { type: "text", text: `No memory found with id '${id}'${missingCwdHint(cwd)}` },
-          ],
-          isError: true,
-        };
-      }
 
-      // Validate: content and semanticPatch are mutually exclusive
-      const hasContent = content !== undefined;
-      const hasSemanticPatch = semanticPatch !== undefined && semanticPatch.length > 0;
-      if (hasContent && hasSemanticPatch) {
+        // Validate: content and semanticPatch are mutually exclusive
+        const hasContent = content !== undefined;
+        const hasSemanticPatch = semanticPatch !== undefined && semanticPatch.length > 0;
+        if (hasContent && hasSemanticPatch) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "Exactly one of content or semanticPatch must be provided, not both.",
+              },
+            ],
+            isError: true,
+          };
+        }
+
+        const { note, vault } = found;
+
+        const now = isoDateString(new Date().toISOString());
+
+        let patchedContent: string | undefined;
+        let lintWarnings: string[] | undefined;
+        if (semanticPatch && semanticPatch.length > 0) {
+          const patchResult = await attempt("update:semantic-patch", () =>
+            applySemanticPatches(note.content, semanticPatch as SemanticPatch[]),
+          );
+          if (!patchResult.ok) {
+            const err = patchResult.error;
+            if (err instanceof MarkdownLintError) {
+              const message = `Semantic patch produced content with markdown lint issues. Fix the lint issues in your patch values and retry — do NOT fall back to full content rewrite.\n\n${err.message}`;
+              return {
+                content: [{ type: "text" as const, text: message }],
+                structuredContent: {
+                  action: "lint_error",
+                  tool: "update",
+                  issues: err.issues,
+                } satisfies UpdateLintErrorResult,
+                isError: true,
+              };
+            }
+            const message = getErrorMessage(err);
+            return {
+              content: [{ type: "text", text: `Semantic patch failed: ${message}` }],
+              isError: true,
+            };
+          }
+          patchedContent = patchResult.value.content;
+          lintWarnings = patchResult.value.lintWarnings;
+        }
+        let cleanedContent: string | undefined;
+        if (content !== undefined) {
+          const cleanResult = await attempt("update:clean-markdown", () => cleanMarkdown(content));
+          if (!cleanResult.ok) {
+            const err = cleanResult.error;
+            if (err instanceof MarkdownLintError) {
+              const message = `Markdown lint issues prevented the update. Fix the specific lint errors in your content and retry — do NOT fall back to semanticPatch for this.\n\n${err.message}`;
+              return {
+                content: [{ type: "text" as const, text: message }],
+                structuredContent: {
+                  action: "lint_error",
+                  tool: "update",
+                  issues: err.issues,
+                } satisfies UpdateLintErrorResult,
+                isError: true,
+              };
+            }
+            throw err;
+          }
+          cleanedContent = cleanResult.value;
+        }
+
+        const resolvedTitle = title ?? note.title;
+        const resolvedContent = patchedContent ?? cleanedContent ?? note.content;
+        const resolvedTags = tags ?? note.tags;
+        const resolvedLifecycle = lifecycle ?? note.lifecycle;
+        const resolvedRole = role ?? note.role;
+        const resolvedAlwaysLoad = alwaysLoad !== undefined ? alwaysLoad : note.alwaysLoad;
+
+        let relatedToChanged = false;
+        let resolvedRelatedTo = note.relatedTo;
+        if (note.project) {
+          const project = note.project;
+          const accessCandidates = getRecentSessionNoteAccesses(project)
+            .map((entry) => {
+              const cachedNote =
+                getSessionCachedNote(project, entry.vaultPath, entry.noteId) ??
+                getRecentSessionAccessNote(project, entry.vaultPath, entry.noteId);
+              return cachedNote
+                ? {
+                    note: cachedNote,
+                    accessedAt: entry.accessedAt,
+                    accessKind: entry.accessKind,
+                    score: entry.score,
+                  }
+                : null;
+            })
+            .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+          const autoRelationships = suggestAutoRelationships(
+            {
+              ...note,
+              title: resolvedTitle,
+              content: resolvedContent,
+              tags: resolvedTags,
+              lifecycle: resolvedLifecycle,
+              alwaysLoad: resolvedAlwaysLoad,
+            },
+            accessCandidates,
+          );
+          if (autoRelationships.length > 0) {
+            const existing = [...(note.relatedTo ?? [])];
+            for (const relationship of autoRelationships) {
+              if (
+                !existing.some(
+                  (rel) => rel.id === relationship.id && rel.type === relationship.type,
+                )
+              ) {
+                existing.push(relationship);
+              }
+            }
+            resolvedRelatedTo = existing;
+            relatedToChanged = true;
+          }
+        }
+
+        const changes = computeFieldsModified({
+          patchedContent,
+          originalContent: note.content,
+          contentExplicitlyProvided: content !== undefined,
+          semanticPatchProvided: semanticPatch !== undefined && semanticPatch.length > 0,
+          newTitle: resolvedTitle,
+          originalTitle: note.title,
+          titleExplicitlyProvided: title !== undefined,
+          newLifecycle: resolvedLifecycle,
+          originalLifecycle: note.lifecycle,
+          lifecycleExplicitlyProvided: lifecycle !== undefined,
+          newRole: resolvedRole,
+          originalRole: note.role,
+          roleExplicitlySet: role !== undefined,
+          newTags: resolvedTags,
+          originalTags: note.tags,
+          tagsExplicitlyProvided: tags !== undefined,
+          newAlwaysLoad: resolvedAlwaysLoad,
+          originalAlwaysLoad: note.alwaysLoad,
+          alwaysLoadExplicitlyProvided: alwaysLoad !== undefined,
+          relatedToChanged,
+        });
+
+        const hasChanges = hasActualChanges({
+          content: cleanedContent,
+          originalContent: note.content,
+          title,
+          originalTitle: note.title,
+          tags,
+          originalTags: note.tags,
+          lifecycle,
+          originalLifecycle: note.lifecycle,
+          role,
+          originalRole: note.role,
+          roleExplicitlySet: role !== undefined,
+          alwaysLoad,
+          originalAlwaysLoad: note.alwaysLoad,
+          semanticPatchApplied: semanticPatch !== undefined && semanticPatch.length > 0,
+          relatedToChanged,
+        });
+
+        if (!hasChanges) {
+          const noOpPersistence: PersistenceStatus = {
+            notePath: vault.storage.notePath(memoryId(id)),
+            embeddingPath: vault.storage.embeddingPath(memoryId(id)),
+            embedding: { status: "skipped", model: embedModel, reason: "no-changes" },
+            git: {
+              commit: "skipped",
+              push: "skipped",
+              commitReason: "no-changes",
+              pushReason: "no-changes",
+            },
+            durability: "local-only",
+          };
+          return {
+            content: [{ type: "text", text: `No changes to memory '${id}'` }],
+            structuredContent: {
+              action: "updated" as const,
+              id,
+              title: note.title,
+              fieldsModified: [],
+              timestamp: note.updatedAt,
+              project: noteProjectRef(note),
+              lifecycle: note.lifecycle,
+              role: note.role,
+              persistence: noOpPersistence,
+            },
+          };
+        }
+
+        const updated: Note = {
+          ...note,
+          title: resolvedTitle,
+          content: resolvedContent,
+          tags: resolvedTags,
+          lifecycle: resolvedLifecycle,
+          ...(role !== undefined ? { role: resolvedRole } : note.role ? { role: note.role } : {}),
+          alwaysLoad: resolvedAlwaysLoad,
+          updatedAt: now,
+          relatedTo: resolvedRelatedTo,
+        };
+
+        const protectedBranchCheck = await checkVaultProtectedBranch({
+          ctx,
+          vault,
+          allowProtectedBranch,
+          toolName: "update",
+          noteProjectId: note.project ?? undefined,
+        });
+        if (protectedBranchCheck.blocked) {
+          if (branchConsent === "denied") {
+            return {
+              content: [{ type: "text", text: protectedBranchCheck.message }],
+              isError: true,
+            };
+          }
+          return protectedBranchDecision(requestCtx, protectedBranchCheck);
+        }
+
+        await vault.storage.writeNote(updated);
+
+        const shouldReembed = patchedContent !== undefined || cleanedContent !== undefined;
+        let embeddingStatus: { status: "written" | "skipped"; reason?: string } = {
+          status: "skipped",
+          reason: shouldReembed ? undefined : "metadata-only",
+        };
+
+        if (shouldReembed) {
+          const embedResult = await attempt("update:re-embed", () =>
+            embedNote(vault.storage, updated, now),
+          );
+          if (embedResult.ok) {
+            embeddingStatus = { status: "written" };
+          } else {
+            embeddingStatus = { status: "skipped", reason: getErrorMessage(embedResult.error) };
+            console.error(`[embedding] Re-embed failed for '${id}': ${embedResult.error}`);
+          }
+        }
+
+        const changeDesc = changes.length > 0 ? `Updated ${changes.join(", ")}` : "No changes";
+        const commitSummary = summary ?? changeDesc;
+
+        const commitBody = formatCommitBody({
+          summary: commitSummary,
+          noteId: id,
+          noteTitle: updated.title,
+          projectName: updated.projectName,
+          tags: updated.tags,
+        });
+        const commitMessage = `update: ${updated.title}`;
+        const commitFiles = [ctx.vaultManager.noteRelPath(vault, id)];
+        const commitStatus = await commitVaultWithProtection({
+          ctx,
+          vault,
+          commitMessage,
+          files: commitFiles,
+          commitBody,
+          allowProtectedBranch,
+          toolName: "update",
+          noteProjectId: note.project,
+        });
+        const pushStatus =
+          commitStatus.status === "committed"
+            ? await pushAfterMutation(ctx, vault)
+            : { status: "skipped" as const, reason: "commit-failed" as const };
+        const retry = buildMutationRetryContract({
+          commit: commitStatus,
+          commitMessage,
+          commitBody,
+          files: commitFiles,
+          cwd,
+          vault,
+          mutationApplied: true,
+        });
+        const persistence = buildPersistenceStatus({
+          storage: vault.storage,
+          id,
+          embedding: embeddingStatus,
+          commit: commitStatus,
+          push: pushStatus,
+          commitMessage,
+          commitBody,
+          retry,
+        });
+
+        const structuredContent: UpdateResult = {
+          action: "updated",
+          id,
+          title: updated.title,
+          fieldsModified: changes,
+          timestamp: now,
+          project: noteProjectRef(updated),
+          lifecycle: updated.lifecycle,
+          role: updated.role,
+          lintWarnings: lintWarnings && lintWarnings.length > 0 ? lintWarnings : undefined,
+          persistence,
+        };
+
+        if (updated.project) {
+          refreshRecentSessionNote(updated.project, vault.storage.vaultPath, updated);
+        }
+        invalidateActiveProjectCache();
+        const fieldText = changes.length > 0 ? `\nfields modified: ${changes.join(", ")}` : "";
+        const warningsText =
+          lintWarnings && lintWarnings.length > 0
+            ? `\nmarkdown lint warnings (not auto-fixable):\n- ${lintWarnings.join("\n- ")}`
+            : "";
         return {
           content: [
             {
               type: "text",
-              text: "Exactly one of content or semanticPatch must be provided, not both.",
+              text: `Updated memory '${id}'${fieldText}${warningsText}\n${formatPersistenceSummary(persistence)}`,
             },
           ],
-          isError: true,
+          structuredContent,
         };
-      }
-
-      const { note, vault } = found;
-
-      const now = isoDateString(new Date().toISOString());
-
-      let patchedContent: string | undefined;
-      let lintWarnings: string[] | undefined;
-      if (semanticPatch && semanticPatch.length > 0) {
-        const patchResult = await attempt("update:semantic-patch", () =>
-          applySemanticPatches(note.content, semanticPatch as SemanticPatch[]),
-        );
-        if (!patchResult.ok) {
-          const err = patchResult.error;
-          if (err instanceof MarkdownLintError) {
-            const message = `Semantic patch produced content with markdown lint issues. Fix the lint issues in your patch values and retry — do NOT fall back to full content rewrite.\n\n${err.message}`;
-            return {
-              content: [{ type: "text" as const, text: message }],
-              structuredContent: {
-                action: "lint_error",
-                tool: "update",
-                issues: err.issues,
-              } satisfies UpdateLintErrorResult,
-              isError: true,
-            };
-          }
-          const message = getErrorMessage(err);
-          return {
-            content: [{ type: "text", text: `Semantic patch failed: ${message}` }],
-            isError: true,
-          };
-        }
-        patchedContent = patchResult.value.content;
-        lintWarnings = patchResult.value.lintWarnings;
-      }
-      let cleanedContent: string | undefined;
-      if (content !== undefined) {
-        const cleanResult = await attempt("update:clean-markdown", () => cleanMarkdown(content));
-        if (!cleanResult.ok) {
-          const err = cleanResult.error;
-          if (err instanceof MarkdownLintError) {
-            const message = `Markdown lint issues prevented the update. Fix the specific lint errors in your content and retry — do NOT fall back to semanticPatch for this.\n\n${err.message}`;
-            return {
-              content: [{ type: "text" as const, text: message }],
-              structuredContent: {
-                action: "lint_error",
-                tool: "update",
-                issues: err.issues,
-              } satisfies UpdateLintErrorResult,
-              isError: true,
-            };
-          }
-          throw err;
-        }
-        cleanedContent = cleanResult.value;
-      }
-
-      const resolvedTitle = title ?? note.title;
-      const resolvedContent = patchedContent ?? cleanedContent ?? note.content;
-      const resolvedTags = tags ?? note.tags;
-      const resolvedLifecycle = lifecycle ?? note.lifecycle;
-      const resolvedRole = role ?? note.role;
-      const resolvedAlwaysLoad = alwaysLoad !== undefined ? alwaysLoad : note.alwaysLoad;
-
-      let relatedToChanged = false;
-      let resolvedRelatedTo = note.relatedTo;
-      if (note.project) {
-        const project = note.project;
-        const accessCandidates = getRecentSessionNoteAccesses(project)
-          .map((entry) => {
-            const cachedNote =
-              getSessionCachedNote(project, entry.vaultPath, entry.noteId) ??
-              getRecentSessionAccessNote(project, entry.vaultPath, entry.noteId);
-            return cachedNote
-              ? {
-                  note: cachedNote,
-                  accessedAt: entry.accessedAt,
-                  accessKind: entry.accessKind,
-                  score: entry.score,
-                }
-              : null;
-          })
-          .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-        const autoRelationships = suggestAutoRelationships(
-          {
-            ...note,
-            title: resolvedTitle,
-            content: resolvedContent,
-            tags: resolvedTags,
-            lifecycle: resolvedLifecycle,
-            alwaysLoad: resolvedAlwaysLoad,
-          },
-          accessCandidates,
-        );
-        if (autoRelationships.length > 0) {
-          const existing = [...(note.relatedTo ?? [])];
-          for (const relationship of autoRelationships) {
-            if (
-              !existing.some((rel) => rel.id === relationship.id && rel.type === relationship.type)
-            ) {
-              existing.push(relationship);
-            }
-          }
-          resolvedRelatedTo = existing;
-          relatedToChanged = true;
-        }
-      }
-
-      const changes = computeFieldsModified({
-        patchedContent,
-        originalContent: note.content,
-        contentExplicitlyProvided: content !== undefined,
-        semanticPatchProvided: semanticPatch !== undefined && semanticPatch.length > 0,
-        newTitle: resolvedTitle,
-        originalTitle: note.title,
-        titleExplicitlyProvided: title !== undefined,
-        newLifecycle: resolvedLifecycle,
-        originalLifecycle: note.lifecycle,
-        lifecycleExplicitlyProvided: lifecycle !== undefined,
-        newRole: resolvedRole,
-        originalRole: note.role,
-        roleExplicitlySet: role !== undefined,
-        newTags: resolvedTags,
-        originalTags: note.tags,
-        tagsExplicitlyProvided: tags !== undefined,
-        newAlwaysLoad: resolvedAlwaysLoad,
-        originalAlwaysLoad: note.alwaysLoad,
-        alwaysLoadExplicitlyProvided: alwaysLoad !== undefined,
-        relatedToChanged,
-      });
-
-      const hasChanges = hasActualChanges({
-        content: cleanedContent,
-        originalContent: note.content,
-        title,
-        originalTitle: note.title,
-        tags,
-        originalTags: note.tags,
-        lifecycle,
-        originalLifecycle: note.lifecycle,
-        role,
-        originalRole: note.role,
-        roleExplicitlySet: role !== undefined,
-        alwaysLoad,
-        originalAlwaysLoad: note.alwaysLoad,
-        semanticPatchApplied: semanticPatch !== undefined && semanticPatch.length > 0,
-        relatedToChanged,
-      });
-
-      if (!hasChanges) {
-        const noOpPersistence: PersistenceStatus = {
-          notePath: vault.storage.notePath(memoryId(id)),
-          embeddingPath: vault.storage.embeddingPath(memoryId(id)),
-          embedding: { status: "skipped", model: embedModel, reason: "no-changes" },
-          git: {
-            commit: "skipped",
-            push: "skipped",
-            commitReason: "no-changes",
-            pushReason: "no-changes",
-          },
-          durability: "local-only",
-        };
-        return {
-          content: [{ type: "text", text: `No changes to memory '${id}'` }],
-          structuredContent: {
-            action: "updated" as const,
-            id,
-            title: note.title,
-            fieldsModified: [],
-            timestamp: note.updatedAt,
-            project: noteProjectRef(note),
-            lifecycle: note.lifecycle,
-            role: note.role,
-            persistence: noOpPersistence,
-          },
-        };
-      }
-
-      const updated: Note = {
-        ...note,
-        title: resolvedTitle,
-        content: resolvedContent,
-        tags: resolvedTags,
-        lifecycle: resolvedLifecycle,
-        ...(role !== undefined ? { role: resolvedRole } : note.role ? { role: note.role } : {}),
-        alwaysLoad: resolvedAlwaysLoad,
-        updatedAt: now,
-        relatedTo: resolvedRelatedTo,
-      };
-
-      const protectedBranchCheck = await checkVaultProtectedBranch({
-        ctx,
-        vault,
-        allowProtectedBranch,
-        toolName: "update",
-        noteProjectId: note.project ?? undefined,
-      });
-      if (protectedBranchCheck.blocked) {
-        if (branchConsent === "denied") {
-          return {
-            content: [{ type: "text", text: protectedBranchCheck.message }],
-            isError: true,
-          };
-        }
-        return protectedBranchDecision(requestCtx, protectedBranchCheck);
-      }
-
-      await vault.storage.writeNote(updated);
-
-      const shouldReembed = patchedContent !== undefined || cleanedContent !== undefined;
-      let embeddingStatus: { status: "written" | "skipped"; reason?: string } = {
-        status: "skipped",
-        reason: shouldReembed ? undefined : "metadata-only",
-      };
-
-      if (shouldReembed) {
-        const embedResult = await attempt("update:re-embed", () =>
-          embedNote(vault.storage, updated, now),
-        );
-        if (embedResult.ok) {
-          embeddingStatus = { status: "written" };
-        } else {
-          embeddingStatus = { status: "skipped", reason: getErrorMessage(embedResult.error) };
-          console.error(`[embedding] Re-embed failed for '${id}': ${embedResult.error}`);
-        }
-      }
-
-      const changeDesc = changes.length > 0 ? `Updated ${changes.join(", ")}` : "No changes";
-      const commitSummary = summary ?? changeDesc;
-
-      const commitBody = formatCommitBody({
-        summary: commitSummary,
-        noteId: id,
-        noteTitle: updated.title,
-        projectName: updated.projectName,
-        tags: updated.tags,
-      });
-      const commitMessage = `update: ${updated.title}`;
-      const commitFiles = [ctx.vaultManager.noteRelPath(vault, id)];
-      const commitStatus = await commitVaultWithProtection({
-        ctx,
-        vault,
-        commitMessage,
-        files: commitFiles,
-        commitBody,
-        allowProtectedBranch,
-        toolName: "update",
-        noteProjectId: note.project,
-      });
-      const pushStatus =
-        commitStatus.status === "committed"
-          ? await pushAfterMutation(ctx, vault)
-          : { status: "skipped" as const, reason: "commit-failed" as const };
-      const retry = buildMutationRetryContract({
-        commit: commitStatus,
-        commitMessage,
-        commitBody,
-        files: commitFiles,
-        cwd,
-        vault,
-        mutationApplied: true,
-      });
-      const persistence = buildPersistenceStatus({
-        storage: vault.storage,
-        id,
-        embedding: embeddingStatus,
-        commit: commitStatus,
-        push: pushStatus,
-        commitMessage,
-        commitBody,
-        retry,
-      });
-
-      const structuredContent: UpdateResult = {
-        action: "updated",
-        id,
-        title: updated.title,
-        fieldsModified: changes,
-        timestamp: now,
-        project: noteProjectRef(updated),
-        lifecycle: updated.lifecycle,
-        role: updated.role,
-        lintWarnings: lintWarnings && lintWarnings.length > 0 ? lintWarnings : undefined,
-        persistence,
-      };
-
-      invalidateActiveProjectCache();
-      const fieldText = changes.length > 0 ? `\nfields modified: ${changes.join(", ")}` : "";
-      const warningsText =
-        lintWarnings && lintWarnings.length > 0
-          ? `\nmarkdown lint warnings (not auto-fixable):\n- ${lintWarnings.join("\n- ")}`
-          : "";
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Updated memory '${id}'${fieldText}${warningsText}\n${formatPersistenceSummary(persistence)}`,
-          },
-        ],
-        structuredContent,
-      };
-    },
+      },
+    ),
   );
 }

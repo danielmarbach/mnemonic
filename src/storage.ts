@@ -1,7 +1,8 @@
 import fs from "fs/promises";
+import type { Stats } from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
-import matter from "gray-matter";
+import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import type { NoteProjection } from "./structured-content.js";
 import {
   validateEmbeddingRecord,
@@ -17,8 +18,8 @@ import type {
   ISO8601DateString,
   MemoryId,
 } from "./brands.js";
-import { memoryId, isoDateString, isValidMemoryId } from "./brands.js";
-import { attempt } from "./error-utils.js";
+import { memoryId, isoDateString, isValidIsoDateString, isValidMemoryId } from "./brands.js";
+import { attempt, attemptSync, getErrorMessage } from "./error-utils.js";
 import { canonicalProjectId } from "./project.js";
 import { mapWithConcurrency } from "./concurrency.js";
 import {
@@ -123,6 +124,14 @@ export interface EmbeddingRecord {
   updatedAt: ISO8601DateString;
 }
 
+export interface NoteDates {
+  createdAt: ISO8601DateString;
+  updatedAt: ISO8601DateString;
+}
+
+/** Looks up creation/modification dates for a note whose frontmatter has no usable date. */
+export type NoteDateResolver = (id: MemoryId) => Promise<NoteDates | null>;
+
 export interface NoteStorage {
   readonly vaultPath: string;
   readonly notesDir: string;
@@ -158,14 +167,23 @@ export class Storage implements NoteStorage {
   readonly projectionsDir: string;
   private stagedNotesDir?: string;
   private stagedDeletedNoteIds = new Set<string>();
+  private readonly inferredDates = new Map<
+    MemoryId,
+    { fileStamp: string; dates: Promise<NoteDates> }
+  >();
 
   /**
    * @param vaultPath - Absolute path to the vault directory.
    * @param embeddingsDirOverride - Optional override for the embeddings directory.
    *   Used by submodule vaults to share the primary project vault's embeddings directory
    *   so that all embeddings for a project (including submodule notes) live in one place.
+   * @param resolveNoteDates - Optional lookup for undated notes; file timestamps are used when absent or empty.
    */
-  constructor(vaultPath: string, embeddingsDirOverride?: string) {
+  constructor(
+    vaultPath: string,
+    embeddingsDirOverride?: string,
+    private readonly resolveNoteDates?: NoteDateResolver,
+  ) {
     this.vaultPath = path.resolve(vaultPath);
     this.notesDir = path.join(this.vaultPath, "notes");
     // Embeddings are local-only — kept outside the synced notes tree.
@@ -242,14 +260,15 @@ export class Storage implements NoteStorage {
     if (stagedPath) {
       const result = await attempt("storage:readNote", async () => {
         const raw = await fs.readFile(stagedPath, "utf-8");
-        return this.parseNote(id, raw);
+        return this.parseNoteWithInferredDates(id, raw, stagedPath);
       });
       if (result.ok) return result.value;
     }
 
     const result = await attempt("storage:readNote", async () => {
-      const raw = await fs.readFile(this.notePath(id), "utf-8");
-      return this.parseNote(id, raw);
+      const notePath = this.notePath(id);
+      const raw = await fs.readFile(notePath, "utf-8");
+      return this.parseNoteWithInferredDates(id, raw, notePath);
     });
     return result.ok ? result.value : null;
   }
@@ -261,14 +280,15 @@ export class Storage implements NoteStorage {
     if (stagedPath) {
       const stagedResult = await attempt("storage:readNoteMetadata", async () => {
         const raw = await readFrontmatter(stagedPath);
-        return toNoteMetadata(this.parseNote(id, raw));
+        return toNoteMetadata(await this.parseNoteWithInferredDates(id, raw, stagedPath));
       });
       if (stagedResult.ok) return stagedResult.value;
     }
 
     const result = await attempt("storage:readNoteMetadata", async () => {
-      const raw = await readFrontmatter(this.notePath(id));
-      return toNoteMetadata(this.parseNote(id, raw));
+      const notePath = this.notePath(id);
+      const raw = await readFrontmatter(notePath);
+      return toNoteMetadata(await this.parseNoteWithInferredDates(id, raw, notePath));
     });
     return result.ok ? result.value : null;
   }
@@ -370,7 +390,7 @@ export class Storage implements NoteStorage {
     if (note.memoryVersion !== undefined && note.memoryVersion > 0) {
       frontmatter["memoryVersion"] = note.memoryVersion;
     }
-    return matter.stringify(note.content, frontmatter);
+    return stringifyFrontmatter(note.content, frontmatter);
   }
 
   // ── Embeddings ─────────────────────────────────────────────────────────────
@@ -459,11 +479,7 @@ export class Storage implements NoteStorage {
       [] as string[],
     );
     const files = filesResult.ok ? filesResult.value : [];
-    for (const file of files) {
-      if (file.endsWith(".md")) {
-        ids.add(file.replace(/\.md$/, ""));
-      }
-    }
+    for (const id of noteIdsFromFilenames(files)) ids.add(id);
 
     if (this.stagedNotesDir) {
       const stagedDir = this.stagedNotesDir;
@@ -473,11 +489,7 @@ export class Storage implements NoteStorage {
         [] as string[],
       );
       const stagedFiles = stagedResult.ok ? stagedResult.value : [];
-      for (const file of stagedFiles) {
-        if (file.endsWith(".md")) {
-          ids.add(file.replace(/\.md$/, ""));
-        }
-      }
+      for (const id of noteIdsFromFilenames(stagedFiles)) ids.add(id);
     }
 
     for (const deletedId of this.stagedDeletedNoteIds) {
@@ -497,31 +509,93 @@ export class Storage implements NoteStorage {
     }
   }
 
+  /** Parse without a file to infer from: a missing createdAt becomes the epoch. */
   parseNote(id: MemoryId, raw: string): Note {
+    const { fields, createdAt, updatedAt } = this.parseStoredNote(id, raw);
+    const resolvedCreatedAt = createdAt ?? MISSING_DATE_FALLBACK;
+    return { ...fields, createdAt: resolvedCreatedAt, updatedAt: updatedAt ?? resolvedCreatedAt };
+  }
+
+  private async parseNoteWithInferredDates(
+    id: MemoryId,
+    raw: string,
+    filePath: string,
+  ): Promise<Note> {
+    const { fields, createdAt, updatedAt } = this.parseStoredNote(id, raw);
+    if (createdAt && updatedAt) return { ...fields, createdAt, updatedAt };
+
+    const inferred = await this.inferNoteDates(id, filePath);
+    const resolvedCreatedAt =
+      createdAt ?? (updatedAt ? earlierOf(inferred.createdAt, updatedAt) : inferred.createdAt);
+    return {
+      ...fields,
+      createdAt: resolvedCreatedAt,
+      updatedAt: updatedAt ?? laterOf(inferred.updatedAt, resolvedCreatedAt),
+    };
+  }
+
+  private async inferNoteDates(id: MemoryId, filePath: string): Promise<NoteDates> {
+    const stats = await attempt("storage:inferNoteDates", () => fs.stat(filePath));
+    if (!stats.ok) {
+      return { createdAt: MISSING_DATE_FALLBACK, updatedAt: MISSING_DATE_FALLBACK };
+    }
+    const fileStamp = `${stats.value.mtimeMs}:${stats.value.size}`;
+    const cached = this.inferredDates.get(id);
+    if (cached?.fileStamp === fileStamp) return cached.dates;
+
+    const dates = this.lookUpNoteDates(id, stats.value);
+    this.inferredDates.set(id, { fileStamp, dates });
+    return dates;
+  }
+
+  private async lookUpNoteDates(id: MemoryId, stats: Stats): Promise<NoteDates> {
+    const resolve = this.resolveNoteDates;
+    const resolved = resolve ? await attempt("storage:resolveNoteDates", () => resolve(id)) : null;
+    if (resolved?.ok && resolved.value) return resolved.value;
+
+    const modifiedAt = isoFromDate(stats.mtime) ?? MISSING_DATE_FALLBACK;
+    const bornAt = stats.birthtimeMs > 0 ? isoFromDate(stats.birthtime) : undefined;
+    return { createdAt: bornAt ?? modifiedAt, updatedAt: modifiedAt };
+  }
+
+  private parseStoredNote(
+    id: MemoryId,
+    raw: string,
+  ): {
+    fields: Omit<Note, "createdAt" | "updatedAt">;
+    createdAt?: ISO8601DateString;
+    updatedAt?: ISO8601DateString;
+  } {
     if (!raw.trimStart().startsWith("---")) {
       throw new MalformedNoteError(id);
     }
 
-    const parsed = matter(raw);
+    const frontmatter = attemptSync("storage:parseNote", () => parseFrontmatter(raw));
+    if (!frontmatter.ok) {
+      throw new MalformedNoteError(id, getErrorMessage(frontmatter.error));
+    }
+    const parsed = frontmatter.value;
     return {
-      id,
-      title: parsed.data["title"] ?? id,
-      content: parsed.content.trim(),
-      tags: parsed.data["tags"] ?? [],
-      lifecycle: normalizeLifecycle(parsed.data["lifecycle"]),
-      role: normalizeRole(parsed.data["role"]),
-      importance: normalizeImportance(parsed.data["importance"]),
-      alwaysLoad: normalizeAlwaysLoad(parsed.data["alwaysLoad"]),
-      project:
-        typeof parsed.data["project"] === "string"
-          ? canonicalProjectId(parsed.data["project"])
-          : undefined,
-      projectName:
-        typeof parsed.data["projectName"] === "string" ? parsed.data["projectName"] : undefined,
-      relatedTo: validateRelatedTo(parsed.data["relatedTo"]),
-      createdAt: toIsoString(parsed.data["createdAt"]),
-      updatedAt: toIsoString(parsed.data["updatedAt"]),
-      memoryVersion: normalizeMemoryVersion(parsed.data["memoryVersion"]),
+      fields: {
+        id,
+        title: scalarToString(parsed.data["title"]) ?? id,
+        content: parsed.content.trim(),
+        tags: normalizeTags(parsed.data["tags"]),
+        lifecycle: normalizeLifecycle(parsed.data["lifecycle"]),
+        role: normalizeRole(parsed.data["role"]),
+        importance: normalizeImportance(parsed.data["importance"]),
+        alwaysLoad: normalizeAlwaysLoad(parsed.data["alwaysLoad"]),
+        project:
+          typeof parsed.data["project"] === "string"
+            ? canonicalProjectId(parsed.data["project"])
+            : undefined,
+        projectName:
+          typeof parsed.data["projectName"] === "string" ? parsed.data["projectName"] : undefined,
+        relatedTo: validateRelatedTo(parsed.data["relatedTo"]),
+        memoryVersion: normalizeMemoryVersion(parsed.data["memoryVersion"]),
+      },
+      createdAt: toValidIsoString(parsed.data["createdAt"]),
+      updatedAt: toValidIsoString(parsed.data["updatedAt"]),
     };
   }
 }
@@ -616,6 +690,21 @@ function normalizeMemoryVersion(value: unknown): number {
   return 0;
 }
 
+function scalarToString(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value instanceof Date) return value.toISOString();
+  return undefined;
+}
+
+function normalizeTags(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((entry: unknown) => scalarToString(entry) ?? []);
+  }
+  const single = scalarToString(value);
+  return single === undefined ? [] : [single];
+}
+
 function normalizeLifecycle(value: unknown): NoteLifecycle {
   return value === "temporary" ? "temporary" : "permanent";
 }
@@ -640,14 +729,37 @@ function isNoteImportance(value: unknown): value is NoteImportance {
   return typeof value === "string" && NOTE_IMPORTANCE_LEVELS.includes(value as NoteImportance);
 }
 
+function noteIdsFromFilenames(filenames: string[]): string[] {
+  return filenames
+    .filter((file) => file.endsWith(".md"))
+    .map((file) => file.slice(0, -".md".length))
+    .filter(isValidMemoryId);
+}
+
 function validateNoteId(id: string): void {
   if (!isValidMemoryId(id)) {
     throw new InvalidNoteIdError(id);
   }
 }
 
-function toIsoString(value: unknown): ISO8601DateString {
-  if (value instanceof Date) return isoDateString(value.toISOString());
-  if (typeof value === "string" && value) return isoDateString(value);
-  return isoDateString(new Date().toISOString());
+// Fixed (not "now") so a note with no usable dates parses identically on every read.
+const MISSING_DATE_FALLBACK = isoDateString(new Date(0).toISOString());
+
+function isoFromDate(date: Date): ISO8601DateString | undefined {
+  return Number.isNaN(date.getTime()) ? undefined : isoDateString(date.toISOString());
+}
+
+function earlierOf(a: ISO8601DateString, b: ISO8601DateString): ISO8601DateString {
+  return Date.parse(b) < Date.parse(a) ? b : a;
+}
+
+function laterOf(a: ISO8601DateString, b: ISO8601DateString): ISO8601DateString {
+  return Date.parse(b) > Date.parse(a) ? b : a;
+}
+
+function toValidIsoString(value: unknown): ISO8601DateString | undefined {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : isoDateString(value.toISOString());
+  }
+  return typeof value === "string" && isValidIsoDateString(value) ? value : undefined;
 }

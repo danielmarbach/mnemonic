@@ -12,6 +12,7 @@ import { protectedBranchDecision, readProtectedBranchConsentState } from "../hel
 import { attempt, getErrorMessage } from "../error-utils.js";
 import { invalidateActiveProjectCache } from "../cache.js";
 import { guardAgainstDocumentSourceMutation } from "../mutation-guard.js";
+import { queuedMutation } from "../helpers/mutation-queue.js";
 
 export function registerMoveMemoryTool(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
@@ -73,266 +74,270 @@ export function registerMoveMemoryTool(server: McpServer, ctx: ServerContext): v
       }),
       outputSchema: MoveResultSchema,
     },
-    async (
-      {
-        id,
-        target,
-        scope,
-        vaultFolder,
-        cwd,
-        allowProtectedBranch: allowProtectedBranchArg = false,
-      },
-      requestCtx,
-    ) => {
-      const branchConsent = readProtectedBranchConsentState(requestCtx);
-      const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
-
-      // Accept remember's scope vocabulary alongside the native target names:
-      // 'global'/'project' normalize to 'main-vault'/'project-vault'. Exactly
-      // one of target/scope must be provided.
-      if (target !== undefined && scope !== undefined) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: "Pass either `target` or `scope`, not both. They are aliases for the destination vault.",
-            },
-          ],
-          isError: true,
-        };
-      }
-      const rawTarget = target ?? scope;
-      if (rawTarget === undefined) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: "Missing destination: pass `target` ('main-vault' or 'project-vault') or its alias `scope` ('global' or 'project').",
-            },
-          ],
-          isError: true,
-        };
-      }
-      const normalizedTarget =
-        rawTarget === "global"
-          ? ("main-vault" as const)
-          : rawTarget === "project"
-            ? ("project-vault" as const)
-            : rawTarget;
-      if (normalizedTarget !== "main-vault" && normalizedTarget !== "project-vault") {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Invalid destination '${String(rawTarget)}'. Use 'main-vault'/'global' or 'project-vault'/'project'.`,
-            },
-          ],
-          isError: true,
-        };
-      }
-      await ensureBranchSynced(ctx, cwd);
-      guardAgainstDocumentSourceMutation(id, "move");
-
-      const found = await ctx.vaultManager.findNote(id, cwd, { mutable: true });
-      if (!found) {
-        const foundAny = await ctx.vaultManager.findNote(id, cwd, { mutable: false });
-        if (foundAny) {
-          if (foundAny.vault.writable) {
-            // Should not happen: writable attached vaults appear in mutable search
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: `Memory '${id}' is in an attached vault that appears non-writable.`,
-                },
-              ],
-              isError: true,
-            };
-          }
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Memory '${id}' is in an attached vault and cannot be moved. Attached vaults are read-only.`,
-              },
-            ],
-            isError: true,
-          };
-        }
-        return {
-          content: [{ type: "text", text: `No memory found with id '${id}'` }],
-          isError: true,
-        };
-      }
-
-      const currentStorage = storageLabel(found.vault);
-
-      let targetVault: Vault;
-      let targetProject: Awaited<ReturnType<typeof resolveProject>> | undefined;
-      if (normalizedTarget === "main-vault") {
-        targetVault = ctx.vaultManager.main;
-      } else {
-        if (!cwd) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: "Moving into a project vault requires `cwd` so mnemonic can resolve the destination project.",
-              },
-            ],
-            isError: true,
-          };
-        }
-
-        if (vaultFolder) {
-          // Target a specific submodule vault by folder name.
-          const subVault = await ctx.vaultManager.getVaultByFolder(cwd, vaultFolder);
-          if (!subVault) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: `Vault folder '${vaultFolder}' not found under the git root for: ${cwd}`,
-                },
-              ],
-              isError: true,
-            };
-          }
-          targetVault = subVault;
-        } else {
-          // Default: primary project vault (.mnemonic).
-          const projectVault = await ctx.vaultManager.getOrCreateProjectVault(cwd);
-          if (!projectVault) {
-            return {
-              content: [{ type: "text", text: `Could not resolve a project vault for: ${cwd}` }],
-              isError: true,
-            };
-          }
-          targetVault = projectVault;
-        }
-
-        targetProject = await resolveProject(ctx, cwd);
-        if (!targetProject) {
-          return projectNotFoundResponse(cwd);
-        }
-      }
-
-      // Check if the note is already in the target vault.
-      if (found.vault.storage.vaultPath === targetVault.storage.vaultPath) {
-        const targetLabel = storageLabel(targetVault);
-        return {
-          content: [{ type: "text", text: `Memory '${id}' is already stored in ${targetLabel}.` }],
-          isError: true,
-        };
-      }
-
-      const targetLabel = storageLabel(targetVault);
-      const existing = await targetVault.storage.readNote(memoryId(id));
-      if (existing) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Cannot move '${id}' because a note with that id already exists in ${targetLabel}.`,
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      let noteToWrite = found.note;
-      let metadataRewritten = false;
-      if (normalizedTarget === "project-vault" && targetProject) {
-        const rewrittenProject = targetProject.id;
-        const rewrittenProjectName = targetProject.name;
-        metadataRewritten =
-          noteToWrite.project !== rewrittenProject ||
-          noteToWrite.projectName !== rewrittenProjectName;
-        noteToWrite = {
-          ...noteToWrite,
-          project: rewrittenProject,
-          projectName: rewrittenProjectName,
-          updatedAt: isoDateString(new Date().toISOString()),
-        };
-      }
-
-      // Pre-check protected branches for both source and target vaults before
-      // mutating anything, so an MRTR consent round happens before any write.
-      const movePreChecks = await Promise.all([
-        checkVaultProtectedBranch({
-          ctx,
-          vault: found.vault,
-          allowProtectedBranch,
-          toolName: "move_memory",
-          noteProjectId: found.note.project ?? undefined,
-        }),
-        checkVaultProtectedBranch({
-          ctx,
-          vault: targetVault,
-          allowProtectedBranch,
-          toolName: "move_memory",
-          noteProjectId: targetProject?.id,
-        }),
-      ]);
-      for (const check of movePreChecks) {
-        if (check.blocked) {
-          if (branchConsent === "denied") {
-            return {
-              content: [{ type: "text", text: check.message }],
-              isError: true,
-            };
-          }
-          return protectedBranchDecision(requestCtx, check);
-        }
-      }
-
-      const moveAttempt = await attempt("move:between-vaults", () =>
-        moveNoteBetweenVaults(
-          ctx,
-          found,
-          targetVault,
-          noteToWrite,
+    queuedMutation(
+      async (
+        {
+          id,
+          target,
+          scope,
+          vaultFolder,
           cwd,
-          allowProtectedBranch,
-          targetProject?.id,
-        ),
-      );
-      if (!moveAttempt.ok) {
-        const message = getErrorMessage(moveAttempt.error);
-        return { content: [{ type: "text", text: message }], isError: true };
-      }
-      const moveResult = moveAttempt.value;
-      const movedNote = moveResult.note;
-      const associationValue =
-        movedNote.projectName && movedNote.project
-          ? `${movedNote.projectName} (${movedNote.project})`
-          : (movedNote.projectName ?? movedNote.project ?? "global");
+          allowProtectedBranch: allowProtectedBranchArg = false,
+        },
+        requestCtx,
+      ) => {
+        const branchConsent = readProtectedBranchConsentState(requestCtx);
+        const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
 
-      const structuredContent: MoveResult = {
-        action: "moved",
-        id,
-        fromVault: currentStorage,
-        toVault: targetLabel,
-        projectAssociation: associationValue,
-        title: movedNote.title,
-        metadataRewritten,
-        persistence: moveResult.persistence,
-      };
+        // Accept remember's scope vocabulary alongside the native target names:
+        // 'global'/'project' normalize to 'main-vault'/'project-vault'. Exactly
+        // one of target/scope must be provided.
+        if (target !== undefined && scope !== undefined) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "Pass either `target` or `scope`, not both. They are aliases for the destination vault.",
+              },
+            ],
+            isError: true,
+          };
+        }
+        const rawTarget = target ?? scope;
+        if (rawTarget === undefined) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "Missing destination: pass `target` ('main-vault' or 'project-vault') or its alias `scope` ('global' or 'project').",
+              },
+            ],
+            isError: true,
+          };
+        }
+        const normalizedTarget =
+          rawTarget === "global"
+            ? ("main-vault" as const)
+            : rawTarget === "project"
+              ? ("project-vault" as const)
+              : rawTarget;
+        if (normalizedTarget !== "main-vault" && normalizedTarget !== "project-vault") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Invalid destination '${String(rawTarget)}'. Use 'main-vault'/'global' or 'project-vault'/'project'.`,
+              },
+            ],
+            isError: true,
+          };
+        }
+        await ensureBranchSynced(ctx, cwd);
+        guardAgainstDocumentSourceMutation(id, "move");
 
-      const associationText = metadataRewritten
-        ? `Project association is now ${associationValue}.`
-        : `Project association remains ${associationValue}.`;
+        const found = await ctx.vaultManager.findNote(id, cwd, { mutable: true });
+        if (!found) {
+          const foundAny = await ctx.vaultManager.findNote(id, cwd, { mutable: false });
+          if (foundAny) {
+            if (foundAny.vault.writable) {
+              // Should not happen: writable attached vaults appear in mutable search
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: `Memory '${id}' is in an attached vault that appears non-writable.`,
+                  },
+                ],
+                isError: true,
+              };
+            }
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Memory '${id}' is in an attached vault and cannot be moved. Attached vaults are read-only.`,
+                },
+              ],
+              isError: true,
+            };
+          }
+          return {
+            content: [{ type: "text", text: `No memory found with id '${id}'` }],
+            isError: true,
+          };
+        }
 
-      invalidateActiveProjectCache();
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Moved '${id}' from ${currentStorage} to ${targetLabel}. ${associationText}\n${formatPersistenceSummary(moveResult.persistence)}`,
-          },
-        ],
-        structuredContent,
-      };
-    },
+        const currentStorage = storageLabel(found.vault);
+
+        let targetVault: Vault;
+        let targetProject: Awaited<ReturnType<typeof resolveProject>> | undefined;
+        if (normalizedTarget === "main-vault") {
+          targetVault = ctx.vaultManager.main;
+        } else {
+          if (!cwd) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: "Moving into a project vault requires `cwd` so mnemonic can resolve the destination project.",
+                },
+              ],
+              isError: true,
+            };
+          }
+
+          if (vaultFolder) {
+            // Target a specific submodule vault by folder name.
+            const subVault = await ctx.vaultManager.getVaultByFolder(cwd, vaultFolder);
+            if (!subVault) {
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: `Vault folder '${vaultFolder}' not found under the git root for: ${cwd}`,
+                  },
+                ],
+                isError: true,
+              };
+            }
+            targetVault = subVault;
+          } else {
+            // Default: primary project vault (.mnemonic).
+            const projectVault = await ctx.vaultManager.getOrCreateProjectVault(cwd);
+            if (!projectVault) {
+              return {
+                content: [{ type: "text", text: `Could not resolve a project vault for: ${cwd}` }],
+                isError: true,
+              };
+            }
+            targetVault = projectVault;
+          }
+
+          targetProject = await resolveProject(ctx, cwd);
+          if (!targetProject) {
+            return projectNotFoundResponse(cwd);
+          }
+        }
+
+        // Check if the note is already in the target vault.
+        if (found.vault.storage.vaultPath === targetVault.storage.vaultPath) {
+          const targetLabel = storageLabel(targetVault);
+          return {
+            content: [
+              { type: "text", text: `Memory '${id}' is already stored in ${targetLabel}.` },
+            ],
+            isError: true,
+          };
+        }
+
+        const targetLabel = storageLabel(targetVault);
+        const existing = await targetVault.storage.readNote(memoryId(id));
+        if (existing) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Cannot move '${id}' because a note with that id already exists in ${targetLabel}.`,
+              },
+            ],
+            isError: true,
+          };
+        }
+
+        let noteToWrite = found.note;
+        let metadataRewritten = false;
+        if (normalizedTarget === "project-vault" && targetProject) {
+          const rewrittenProject = targetProject.id;
+          const rewrittenProjectName = targetProject.name;
+          metadataRewritten =
+            noteToWrite.project !== rewrittenProject ||
+            noteToWrite.projectName !== rewrittenProjectName;
+          noteToWrite = {
+            ...noteToWrite,
+            project: rewrittenProject,
+            projectName: rewrittenProjectName,
+            updatedAt: isoDateString(new Date().toISOString()),
+          };
+        }
+
+        // Pre-check protected branches for both source and target vaults before
+        // mutating anything, so an MRTR consent round happens before any write.
+        const movePreChecks = await Promise.all([
+          checkVaultProtectedBranch({
+            ctx,
+            vault: found.vault,
+            allowProtectedBranch,
+            toolName: "move_memory",
+            noteProjectId: found.note.project ?? undefined,
+          }),
+          checkVaultProtectedBranch({
+            ctx,
+            vault: targetVault,
+            allowProtectedBranch,
+            toolName: "move_memory",
+            noteProjectId: targetProject?.id,
+          }),
+        ]);
+        for (const check of movePreChecks) {
+          if (check.blocked) {
+            if (branchConsent === "denied") {
+              return {
+                content: [{ type: "text", text: check.message }],
+                isError: true,
+              };
+            }
+            return protectedBranchDecision(requestCtx, check);
+          }
+        }
+
+        const moveAttempt = await attempt("move:between-vaults", () =>
+          moveNoteBetweenVaults(
+            ctx,
+            found,
+            targetVault,
+            noteToWrite,
+            cwd,
+            allowProtectedBranch,
+            targetProject?.id,
+          ),
+        );
+        if (!moveAttempt.ok) {
+          const message = getErrorMessage(moveAttempt.error);
+          return { content: [{ type: "text", text: message }], isError: true };
+        }
+        const moveResult = moveAttempt.value;
+        const movedNote = moveResult.note;
+        const associationValue =
+          movedNote.projectName && movedNote.project
+            ? `${movedNote.projectName} (${movedNote.project})`
+            : (movedNote.projectName ?? movedNote.project ?? "global");
+
+        const structuredContent: MoveResult = {
+          action: "moved",
+          id,
+          fromVault: currentStorage,
+          toVault: targetLabel,
+          projectAssociation: associationValue,
+          title: movedNote.title,
+          metadataRewritten,
+          persistence: moveResult.persistence,
+        };
+
+        const associationText = metadataRewritten
+          ? `Project association is now ${associationValue}.`
+          : `Project association remains ${associationValue}.`;
+
+        invalidateActiveProjectCache();
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Moved '${id}' from ${currentStorage} to ${targetLabel}. ${associationText}\n${formatPersistenceSummary(moveResult.persistence)}`,
+            },
+          ],
+          structuredContent,
+        };
+      },
+    ),
   );
 }

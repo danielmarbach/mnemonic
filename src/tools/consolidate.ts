@@ -16,6 +16,7 @@ import {
   pruneSuperseded,
   dryRunAll,
 } from "./consolidate-helpers.js";
+import { queuedMutationWhen } from "../helpers/mutation-queue.js";
 export function registerConsolidateTool(server: McpServer, ctx: ServerContext): void {
   // ── consolidate ───────────────────────────────────────────────────────────────
   server.registerTool(
@@ -122,129 +123,132 @@ export function registerConsolidateTool(server: McpServer, ctx: ServerContext): 
       }),
       outputSchema: ConsolidateResultSchema,
     },
-    async (
-      {
-        cwd,
-        strategy,
-        mode,
-        threshold,
-        evidence = true,
-        mergePlan,
-        allowProtectedBranch: allowProtectedBranchArg = false,
-      },
-      requestCtx,
-    ) => {
-      const branchConsent = readProtectedBranchConsentState(requestCtx);
-      const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
-      await ensureBranchSynced(ctx, cwd);
+    queuedMutationWhen(
+      ({ strategy }) => strategy === "execute-merge" || strategy === "prune-superseded",
+      async (
+        {
+          cwd,
+          strategy,
+          mode,
+          threshold,
+          evidence = true,
+          mergePlan,
+          allowProtectedBranch: allowProtectedBranchArg = false,
+        },
+        requestCtx,
+      ) => {
+        const branchConsent = readProtectedBranchConsentState(requestCtx);
+        const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
+        await ensureBranchSynced(ctx, cwd);
 
-      // Guard against document-source mutations
-      if (mergePlan?.sourceIds) {
-        guardIdsAgainstDocumentSourceMutation(mergePlan.sourceIds, "consolidate");
-      }
-
-      const project = await resolveProject(ctx, cwd);
-      if (!project && cwd) {
-        return projectNotFoundResponse(cwd);
-      }
-
-      // Gather notes from all vaults (project + main) for this project
-      const { entries } = await collectVisibleNotes(ctx, cwd, "all", undefined, "any");
-      const projectNotes = project
-        ? entries.filter((e) => e.note.project === project.id)
-        : entries.filter((e) => !e.note.project);
-
-      if (projectNotes.length === 0) {
-        return {
-          content: [{ type: "text", text: "No memories found to consolidate." }],
-          isError: true,
-        };
-      }
-
-      // Resolve project/default consolidation mode. Temporary-only merges may still
-      // resolve to delete later when a specific source set is known.
-      const policy = project ? await ctx.configStore.getProjectPolicy(project.id) : undefined;
-      const defaultConsolidationMode = resolveConsolidationMode(policy);
-
-      switch (strategy) {
-        case "detect-duplicates":
-          return detectDuplicates(projectNotes, threshold, project ?? undefined, evidence);
-
-        case "find-clusters":
-          return findClusters(projectNotes, project ?? undefined);
-
-        case "suggest-merges":
-          return suggestMerges(
-            projectNotes,
-            threshold,
-            defaultConsolidationMode,
-            project ?? undefined,
-            mode,
-            evidence,
-          );
-
-        case "execute-merge": {
-          if (!mergePlan) {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: "execute-merge strategy requires a mergePlan with sourceIds and targetTitle.",
-                },
-              ],
-              isError: true,
-            };
-          }
-          const mergeResult = await executeMerge(
-            ctx,
-            entries,
-            mergePlan,
-            defaultConsolidationMode,
-            project ?? undefined,
-            cwd,
-            mode,
-            policy,
-            allowProtectedBranch,
-            evidence,
-            requestCtx,
-          );
-          invalidateActiveProjectCache();
-          return mergeResult;
+        // Guard against document-source mutations
+        if (mergePlan?.sourceIds) {
+          guardIdsAgainstDocumentSourceMutation(mergePlan.sourceIds, "consolidate");
         }
 
-        case "prune-superseded": {
-          const pruneResult = await pruneSuperseded(
-            ctx,
-            projectNotes,
-            mode ?? defaultConsolidationMode,
-            project ?? undefined,
-            cwd,
-            policy,
-            allowProtectedBranch,
-            requestCtx,
-          );
-          invalidateActiveProjectCache();
-          return pruneResult;
+        const project = await resolveProject(ctx, cwd);
+        if (!project && cwd) {
+          return projectNotFoundResponse(cwd);
         }
 
-        case "dry-run":
-          return dryRunAll(
-            projectNotes,
-            threshold,
-            defaultConsolidationMode,
-            project ?? undefined,
-            mode,
-            evidence,
-          );
+        // Gather notes from all vaults (project + main) for this project
+        const { entries } = await collectVisibleNotes(ctx, cwd, "all", undefined, "any");
+        const projectNotes = project
+          ? entries.filter((e) => e.note.project === project.id)
+          : entries.filter((e) => !e.note.project);
 
-        default: {
-          const _exhaustive: never = strategy;
+        if (projectNotes.length === 0) {
           return {
-            content: [{ type: "text", text: `Unknown strategy: ${_exhaustive}` }],
+            content: [{ type: "text", text: "No memories found to consolidate." }],
             isError: true,
           };
         }
-      }
-    },
+
+        // Resolve project/default consolidation mode. Temporary-only merges may still
+        // resolve to delete later when a specific source set is known.
+        const policy = project ? await ctx.configStore.getProjectPolicy(project.id) : undefined;
+        const defaultConsolidationMode = resolveConsolidationMode(policy);
+
+        switch (strategy) {
+          case "detect-duplicates":
+            return detectDuplicates(projectNotes, threshold, project ?? undefined, evidence);
+
+          case "find-clusters":
+            return findClusters(projectNotes, project ?? undefined);
+
+          case "suggest-merges":
+            return suggestMerges(
+              projectNotes,
+              threshold,
+              defaultConsolidationMode,
+              project ?? undefined,
+              mode,
+              evidence,
+            );
+
+          case "execute-merge": {
+            if (!mergePlan) {
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: "execute-merge strategy requires a mergePlan with sourceIds and targetTitle.",
+                  },
+                ],
+                isError: true,
+              };
+            }
+            const mergeResult = await executeMerge(
+              ctx,
+              entries,
+              mergePlan,
+              defaultConsolidationMode,
+              project ?? undefined,
+              cwd,
+              mode,
+              policy,
+              allowProtectedBranch,
+              evidence,
+              requestCtx,
+            );
+            invalidateActiveProjectCache();
+            return mergeResult;
+          }
+
+          case "prune-superseded": {
+            const pruneResult = await pruneSuperseded(
+              ctx,
+              projectNotes,
+              mode ?? defaultConsolidationMode,
+              project ?? undefined,
+              cwd,
+              policy,
+              allowProtectedBranch,
+              requestCtx,
+            );
+            invalidateActiveProjectCache();
+            return pruneResult;
+          }
+
+          case "dry-run":
+            return dryRunAll(
+              projectNotes,
+              threshold,
+              defaultConsolidationMode,
+              project ?? undefined,
+              mode,
+              evidence,
+            );
+
+          default: {
+            const _exhaustive: never = strategy;
+            return {
+              content: [{ type: "text", text: `Unknown strategy: ${_exhaustive}` }],
+              isError: true,
+            };
+          }
+        }
+      },
+    ),
   );
 }

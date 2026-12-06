@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import { z } from "zod";
 
+import { writeFileAtomically } from "./atomic-write.js";
 import { attempt, attemptSync, debugLog, getErrorMessage } from "./error-utils.js";
 import {
   CONSOLIDATION_MODES,
@@ -16,6 +17,12 @@ import type {
   DocumentSourceAttachmentConfig,
 } from "./vault.js";
 import { attachmentSlug } from "./brands.js";
+import { validateBranch } from "./attached-storage.js";
+import {
+  isSafeAttachmentId,
+  isValidAttachmentVaultFolder,
+  isValidDocumentRoot,
+} from "./validation.js";
 
 export type MutationPushMode = "all" | "main-only" | "none";
 
@@ -214,6 +221,7 @@ function normalizeProjectAttachments(value: unknown): Record<string, ProjectAtta
         typeof a.attachmentId === "string" && a.attachmentId.trim()
           ? a.attachmentId.trim()
           : deriveLegacyAttachmentId(a.projectSlug.trim(), a.vaultFolder);
+      if (!isSafeAttachmentId(attachmentId)) continue;
       // Derived above from the stored slug so legacy attachment ids stay stable.
       const canonicalSlug = attachmentSlug(canonicalProjectId(a.projectSlug.trim()));
 
@@ -256,6 +264,15 @@ function normalizeProjectAttachments(value: unknown): Record<string, ProjectAtta
         };
         validAttachments.push(docConfig);
       } else {
+        const vaultFolder =
+          typeof a.vaultFolder === "string" && a.vaultFolder.trim()
+            ? a.vaultFolder.trim()
+            : ".mnemonic";
+        const branch = typeof a.branch === "string" ? a.branch : "main";
+        const pushBranch = typeof a.pushBranch === "string" ? a.pushBranch.trim() : undefined;
+        if (!isValidAttachmentVaultFolder(vaultFolder)) continue;
+        if (![branch, pushBranch].every(isValidConfigBranch)) continue;
+
         const vaultConfig: MnemonicVaultAttachmentConfig = {
           kind: "mnemonic-vault",
           attachmentId,
@@ -263,17 +280,14 @@ function normalizeProjectAttachments(value: unknown): Record<string, ProjectAtta
           projectName:
             typeof a.projectName === "string" ? a.projectName.trim() : a.projectSlug.trim(),
           localPath: a.localPath.trim(),
-          vaultFolder:
-            typeof a.vaultFolder === "string" && a.vaultFolder.trim()
-              ? a.vaultFolder.trim()
-              : ".mnemonic",
+          vaultFolder,
           enabled: typeof a.enabled === "boolean" ? a.enabled : true,
-          branch: typeof a.branch === "string" ? a.branch : "main",
+          branch,
           addedAt: typeof a.addedAt === "string" ? a.addedAt : "",
           updatedAt: typeof a.updatedAt === "string" ? a.updatedAt : "",
           branchTipHash: typeof a.branchTipHash === "string" ? a.branchTipHash : "",
           writable: typeof a.writable === "boolean" ? a.writable : false,
-          pushBranch: typeof a.pushBranch === "string" ? a.pushBranch.trim() : undefined,
+          pushBranch,
         };
         validAttachments.push(vaultConfig);
       }
@@ -283,6 +297,11 @@ function normalizeProjectAttachments(value: unknown): Record<string, ProjectAtta
     }
   }
   return normalized;
+}
+
+function isValidConfigBranch(name: string | undefined): boolean {
+  if (name === undefined || name === "") return true;
+  return attemptSync("config:validate-attachment-branch", () => validateBranch(name)).ok;
 }
 
 function attachmentIdentityKey(attachment: ProjectAttachmentConfig): string {
@@ -329,10 +348,7 @@ export function deriveLegacyAttachmentId(projectSlug: string, vaultFolder: unkno
  * Normalize a document root path: must be relative POSIX, reject absolute and parent traversal.
  */
 function normalizeDocumentRoot(root: string): string {
-  if (root.startsWith("/") || root.startsWith("..") || root.includes("..")) {
-    return ".";
-  }
-  return root;
+  return isValidDocumentRoot(root) ? root : ".";
 }
 
 function normalizeMaxAttachments(value: unknown): number {
@@ -405,19 +421,14 @@ function unparseableConfigMessage(filePath: string, reason: string): string {
 }
 
 async function writeConfigFileAtomically(filePath: string, content: unknown): Promise<void> {
-  const tmpPath = `${filePath}.tmp`;
-  await fs.writeFile(tmpPath, JSON.stringify(content, null, 2) + "\n", "utf-8");
-  const renamed = await attempt("config:rename", () => fs.rename(tmpPath, filePath));
-  if (!renamed.ok) {
-    await attempt("config:cleanup-tmp", () => fs.rm(tmpPath, { force: true }));
-    throw renamed.error;
-  }
+  await writeFileAtomically(filePath, JSON.stringify(content, null, 2) + "\n");
 }
 
 export class MnemonicConfigStore {
   readonly filePath: string;
   #cache: MnemonicConfig | null = null;
   #unparseableReason: string | null = null;
+  #pendingWrites: Promise<unknown> = Promise.resolve();
 
   constructor(mainVaultPath: string) {
     this.filePath = path.join(path.resolve(mainVaultPath), "config.json");
@@ -440,33 +451,41 @@ export class MnemonicConfigStore {
   }
 
   async setProjectPolicy(policy: ProjectMemoryPolicy): Promise<void> {
-    const config = await this.readAll();
-    config.projectMemoryPolicies[policy.projectId] = policy;
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      config.projectMemoryPolicies[policy.projectId] = policy;
+      await this.writeAll(config);
+    });
   }
 
   async deleteProjectPolicy(projectId: string): Promise<void> {
-    const config = await this.readAll();
-    if (!Object.hasOwn(config.projectMemoryPolicies, projectId)) {
-      return;
-    }
-    delete config.projectMemoryPolicies[projectId];
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      if (!Object.hasOwn(config.projectMemoryPolicies, projectId)) {
+        return;
+      }
+      delete config.projectMemoryPolicies[projectId];
+      await this.writeAll(config);
+    });
   }
 
   async setProjectIdentityOverride(
     projectId: string,
     override: ProjectIdentityOverride,
   ): Promise<void> {
-    const config = await this.readAll();
-    config.projectIdentityOverrides[projectId] = override;
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      config.projectIdentityOverrides[projectId] = override;
+      await this.writeAll(config);
+    });
   }
 
   async setSchemaVersion(schemaVersion: string): Promise<void> {
-    const config = await this.readAll();
-    config.schemaVersion = normalizeSchemaVersion(schemaVersion);
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      config.schemaVersion = normalizeSchemaVersion(schemaVersion);
+      await this.writeAll(config);
+    });
   }
 
   async getProjectAttachments(projectId: string): Promise<ProjectAttachmentConfig[]> {
@@ -478,9 +497,11 @@ export class MnemonicConfigStore {
     projectId: string,
     attachments: ProjectAttachmentConfig[],
   ): Promise<void> {
-    const config = await this.readAll();
-    config.projectAttachments[projectId] = attachments;
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      config.projectAttachments[projectId] = attachments;
+      await this.writeAll(config);
+    });
   }
 
   async getMaxAttachmentsPerProject(): Promise<number> {
@@ -489,9 +510,17 @@ export class MnemonicConfigStore {
   }
 
   async setMaxAttachmentsPerProject(max: number): Promise<void> {
-    const config = await this.readAll();
-    config.maxAttachmentsPerProject = normalizeMaxAttachments(max);
-    await this.writeAll(config);
+    return this.serialized(async () => {
+      const config = await this.readAll();
+      config.maxAttachmentsPerProject = normalizeMaxAttachments(max);
+      await this.writeAll(config);
+    });
+  }
+
+  private serialized(task: () => Promise<void>): Promise<void> {
+    const run = this.#pendingWrites.then(task);
+    this.#pendingWrites = attempt("config:write-queue", () => run);
+    return run;
   }
 
   invalidateCache(): void {
@@ -530,8 +559,8 @@ export class MnemonicConfigStore {
       config = structuredClone(defaultConfig);
     }
 
-    this.#cache = config;
-    return config;
+    this.#cache ??= config;
+    return this.#cache;
   }
 
   private async writeAll(config: MnemonicConfig): Promise<void> {

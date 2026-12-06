@@ -61,6 +61,7 @@ import {
   RememberToolResultSchema,
   type RememberLintErrorResult,
 } from "../structured-content.js";
+import { queuedMutation } from "../helpers/mutation-queue.js";
 
 type WriteVaultResolution =
   | { kind: "vault"; vault: Vault }
@@ -256,261 +257,268 @@ export function registerRememberTool(server: McpServer, ctx: ServerContext): voi
       }),
       outputSchema: RememberToolResultSchema,
     },
-    async (
-      {
-        title,
-        content,
-        tags,
-        lifecycle,
-        role,
-        summary,
-        alwaysLoad,
-        cwd,
-        scope,
-        scopePolicyOverride = false,
-        allowProtectedBranch: allowProtectedBranchArg = false,
-      },
-      requestCtx,
-    ) => {
-      const branchConsent = readProtectedBranchConsentState(requestCtx);
-      const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
-
-      await ensureBranchSynced(ctx, cwd);
-
-      const project = await resolveProject(ctx, cwd);
-
-      // A retried MRTR round carries the protected-branch consent, the write
-      // scope choice, and the vault choice as input responses; fold them into
-      // the effective arguments before reaching any decision point.
-
-      const cleanResult = await attempt("remember:clean-markdown", async () =>
-        cleanMarkdown(content),
-      );
-      if (!cleanResult.ok) {
-        const err = cleanResult.error;
-        if (err instanceof MarkdownLintError) {
-          const message = `Markdown lint issues prevented this note from being stored. Fix the specific lint errors listed below in your content and retry the remember call — the note was NOT stored.\n\n${err.message}`;
-          return {
-            content: [{ type: "text" as const, text: message }],
-            structuredContent: {
-              action: "lint_error",
-              tool: "remember",
-              issues: err.issues,
-            } satisfies RememberLintErrorResult,
-            isError: true,
-          };
-        }
-        throw err;
-      }
-      const cleanedContent = cleanResult.value;
-      const policy = project ? await ctx.configStore.getProjectPolicy(project.id) : undefined;
-      const policyScope = policy?.defaultScope;
-      const projectVaultExists = cwd
-        ? Boolean(await ctx.vaultManager.getProjectVaultIfExists(cwd))
-        : true;
-      let writeScope = resolveWriteScope(scope, policyScope, Boolean(project), projectVaultExists);
-      // An explicit scope that contradicts the saved policy must not silently
-      // override it (agents habitually restate the default explicitly). Route
-      // it through the same choice flow as policy "ask": a folded MRTR
-      // response wins, a decline or legacy client gets actionable error text,
-      // otherwise elicit. scopePolicyOverride short-circuits the guard when
-      // the user explicitly requested the deviation.
-      const scopeConflictsWithPolicy =
-        scope !== undefined &&
-        policyScope !== undefined &&
-        !scopePolicyOverride &&
-        explicitScopeConflictsWithPolicy(scope, policyScope);
-      if (writeScope === "ask" || scopeConflictsWithPolicy) {
-        const unadopted = !projectVaultExists && !policyScope;
-        const scopeChoice = readWriteScopeChoice(requestCtx);
-        if (scopeChoice?.kind === "accepted") {
-          writeScope = scopeChoice.value.scope;
-        } else if (scopeChoice?.kind === "declined" || !isMrtrSupported(requestCtx)) {
-          const text = scopeConflictsWithPolicy
-            ? formatScopePolicyConflict(project, scope, policyScope)
-            : formatAskForWriteScope(project, unadopted);
-          return {
-            content: [{ type: "text", text }],
-            isError: true,
-          };
-        } else {
-          const conflictMessage =
-            policyScope === "ask"
-              ? `The saved memory policy for ${describeProject(project)} is set to always ask, but scope="${scope}" was passed explicitly. ` +
-                `Where should this memory be stored? "project" stores in the shared project vault for all contributors; ` +
-                `"global" stores in the private main vault for this machine only.`
-              : `Explicit scope="${scope}" contradicts the saved memory policy for ${describeProject(project)} (defaultScope="${policyScope}"). ` +
-                `Where should this memory be stored? "${policyScope}" follows the saved policy; "${scope}" overrides it.`;
-          const message = scopeConflictsWithPolicy
-            ? conflictMessage
-            : (() => {
-                const header = formatAskForWriteScope(project, unadopted).split("\n")[0] ?? "";
-                return (
-                  `${header} Where should this memory be stored? ` +
-                  `"project" stores in the shared project vault for all contributors; ` +
-                  `"global" stores in the private main vault for this machine only.`
-                );
-              })();
-          return scopeSelectionDecision(requestCtx, message);
-        }
-      }
-
-      const vaultResolution = await resolveWriteVaultForRemember(
-        ctx,
-        cwd,
-        writeScope,
-        project,
+    queuedMutation(
+      async (
+        {
+          title,
+          content,
+          tags,
+          lifecycle,
+          role,
+          summary,
+          alwaysLoad,
+          cwd,
+          scope,
+          scopePolicyOverride = false,
+          allowProtectedBranch: allowProtectedBranchArg = false,
+        },
         requestCtx,
-      );
-      if (vaultResolution.kind === "decision") {
-        return vaultResolution.result;
-      }
-      const vault = vaultResolution.vault;
+      ) => {
+        const branchConsent = readProtectedBranchConsentState(requestCtx);
+        const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
 
-      const protectedBranchCheck = await checkVaultProtectedBranch({
-        ctx,
-        vault,
-        allowProtectedBranch,
-        toolName: "remember",
-        noteProjectId: project?.id,
-      });
-      if (protectedBranchCheck.blocked) {
-        if (branchConsent === "denied") {
-          return {
-            content: [{ type: "text", text: protectedBranchCheck.message }],
-            isError: true,
-          };
+        await ensureBranchSynced(ctx, cwd);
+
+        const project = await resolveProject(ctx, cwd);
+
+        // A retried MRTR round carries the protected-branch consent, the write
+        // scope choice, and the vault choice as input responses; fold them into
+        // the effective arguments before reaching any decision point.
+
+        const cleanResult = await attempt("remember:clean-markdown", async () =>
+          cleanMarkdown(content),
+        );
+        if (!cleanResult.ok) {
+          const err = cleanResult.error;
+          if (err instanceof MarkdownLintError) {
+            const message = `Markdown lint issues prevented this note from being stored. Fix the specific lint errors listed below in your content and retry the remember call — the note was NOT stored.\n\n${err.message}`;
+            return {
+              content: [{ type: "text" as const, text: message }],
+              structuredContent: {
+                action: "lint_error",
+                tool: "remember",
+                issues: err.issues,
+              } satisfies RememberLintErrorResult,
+              isError: true,
+            };
+          }
+          throw err;
         }
-        return protectedBranchDecision(requestCtx, protectedBranchCheck);
-      }
-
-      const id = makeId(title);
-      const now = isoDateString(new Date().toISOString());
-
-      const note: Note = {
-        id,
-        title,
-        content: cleanedContent,
-        tags,
-        lifecycle: lifecycle ?? (role ? ROLE_LIFECYCLE_DEFAULTS[role] : undefined) ?? "permanent",
-        ...(role ? { role } : {}),
-        alwaysLoad: alwaysLoad ?? false,
-        project: project?.id,
-        projectName: project?.name,
-        createdAt: now,
-        updatedAt: now,
-        memoryVersion: 1,
-      };
-
-      if (project) {
-        const accessCandidates = getRecentSessionNoteAccesses(project.id)
-          .map((entry) => {
-            const cachedNote =
-              getSessionCachedNote(project.id, entry.vaultPath, entry.noteId) ??
-              getRecentSessionAccessNote(project.id, entry.vaultPath, entry.noteId);
-            return cachedNote
-              ? {
-                  note: cachedNote,
-                  accessedAt: entry.accessedAt,
-                  accessKind: entry.accessKind,
-                  score: entry.score,
-                }
-              : null;
-          })
-          .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-        const autoRelationships = suggestAutoRelationships(note, accessCandidates);
-        if (autoRelationships.length > 0) {
-          note.relatedTo = autoRelationships;
+        const cleanedContent = cleanResult.value;
+        const policy = project ? await ctx.configStore.getProjectPolicy(project.id) : undefined;
+        const policyScope = policy?.defaultScope;
+        const projectVaultExists = cwd
+          ? Boolean(await ctx.vaultManager.getProjectVaultIfExists(cwd))
+          : true;
+        let writeScope = resolveWriteScope(
+          scope,
+          policyScope,
+          Boolean(project),
+          projectVaultExists,
+        );
+        // An explicit scope that contradicts the saved policy must not silently
+        // override it (agents habitually restate the default explicitly). Route
+        // it through the same choice flow as policy "ask": a folded MRTR
+        // response wins, a decline or legacy client gets actionable error text,
+        // otherwise elicit. scopePolicyOverride short-circuits the guard when
+        // the user explicitly requested the deviation.
+        const scopeConflictsWithPolicy =
+          scope !== undefined &&
+          policyScope !== undefined &&
+          !scopePolicyOverride &&
+          explicitScopeConflictsWithPolicy(scope, policyScope);
+        if (writeScope === "ask" || scopeConflictsWithPolicy) {
+          const unadopted = !projectVaultExists && !policyScope;
+          const scopeChoice = readWriteScopeChoice(requestCtx);
+          if (scopeChoice?.kind === "accepted") {
+            writeScope = scopeChoice.value.scope;
+          } else if (scopeChoice?.kind === "declined" || !isMrtrSupported(requestCtx)) {
+            const text = scopeConflictsWithPolicy
+              ? formatScopePolicyConflict(project, scope, policyScope)
+              : formatAskForWriteScope(project, unadopted);
+            return {
+              content: [{ type: "text", text }],
+              isError: true,
+            };
+          } else {
+            const conflictMessage =
+              policyScope === "ask"
+                ? `The saved memory policy for ${describeProject(project)} is set to always ask, but scope="${scope}" was passed explicitly. ` +
+                  `Where should this memory be stored? "project" stores in the shared project vault for all contributors; ` +
+                  `"global" stores in the private main vault for this machine only.`
+                : `Explicit scope="${scope}" contradicts the saved memory policy for ${describeProject(project)} (defaultScope="${policyScope}"). ` +
+                  `Where should this memory be stored? "${policyScope}" follows the saved policy; "${scope}" overrides it.`;
+            const message = scopeConflictsWithPolicy
+              ? conflictMessage
+              : (() => {
+                  const header = formatAskForWriteScope(project, unadopted).split("\n")[0] ?? "";
+                  return (
+                    `${header} Where should this memory be stored? ` +
+                    `"project" stores in the shared project vault for all contributors; ` +
+                    `"global" stores in the private main vault for this machine only.`
+                  );
+                })();
+            return scopeSelectionDecision(requestCtx, message);
+          }
         }
-      }
 
-      await vault.storage.writeNote(note);
+        const vaultResolution = await resolveWriteVaultForRemember(
+          ctx,
+          cwd,
+          writeScope,
+          project,
+          requestCtx,
+        );
+        if (vaultResolution.kind === "decision") {
+          return vaultResolution.result;
+        }
+        const vault = vaultResolution.vault;
 
-      let embeddingStatus: { status: "written" | "skipped"; reason?: string } = {
-        status: "written",
-      };
+        const protectedBranchCheck = await checkVaultProtectedBranch({
+          ctx,
+          vault,
+          allowProtectedBranch,
+          toolName: "remember",
+          noteProjectId: project?.id,
+        });
+        if (protectedBranchCheck.blocked) {
+          if (branchConsent === "denied") {
+            return {
+              content: [{ type: "text", text: protectedBranchCheck.message }],
+              isError: true,
+            };
+          }
+          return protectedBranchDecision(requestCtx, protectedBranchCheck);
+        }
 
-      const embedResult = await attempt("remember:embed", () =>
-        embedNote(vault.storage, note, now),
-      );
-      if (!embedResult.ok) {
-        embeddingStatus = { status: "skipped", reason: getErrorMessage(embedResult.error) };
-        console.error(`[embedding] Skipped for '${id}': ${embedResult.error}`);
-      }
+        const id = makeId(title);
+        const now = isoDateString(new Date().toISOString());
 
-      const projectScope = describeProject(project);
-      const commitSummary = summary ?? extractSummary(cleanedContent);
-      const commitBody = formatCommitBody({
-        summary: commitSummary,
-        noteId: id,
-        noteTitle: title,
-        projectName: project?.name,
-        scope: writeScope,
-        tags: tags,
-      });
-      const commitMessage = `remember: ${title}`;
-      const commitFiles = [ctx.vaultManager.noteRelPath(vault, id)];
-      const commitStatus = await commitVaultWithProtection({
-        ctx,
-        vault,
-        commitMessage,
-        files: commitFiles,
-        commitBody,
-        allowProtectedBranch,
-        toolName: "remember",
-        noteProjectId: project?.id,
-      });
-      const pushStatus =
-        commitStatus.status === "committed"
-          ? await pushAfterMutation(ctx, vault)
-          : { status: "skipped" as const, reason: "commit-failed" as const };
-      const retry = buildMutationRetryContract({
-        commit: commitStatus,
-        commitMessage,
-        commitBody,
-        files: commitFiles,
-        cwd,
-        vault,
-        mutationApplied: true,
-      });
-      const persistence = buildPersistenceStatus({
-        storage: vault.storage,
-        id,
-        embedding: embeddingStatus,
-        commit: commitStatus,
-        push: pushStatus,
-        commitMessage,
-        commitBody,
-        retry,
-      });
+        const note: Note = {
+          id,
+          title,
+          content: cleanedContent,
+          tags,
+          lifecycle: lifecycle ?? (role ? ROLE_LIFECYCLE_DEFAULTS[role] : undefined) ?? "permanent",
+          ...(role ? { role } : {}),
+          alwaysLoad: alwaysLoad ?? false,
+          project: project?.id,
+          projectName: project?.name,
+          createdAt: now,
+          updatedAt: now,
+          memoryVersion: 1,
+        };
 
-      const vaultLabel = ` [${storageLabel(vault)}]`;
-      const policyMarker = policyScope
-        ? writeScope === policyScope || scope === undefined
-          ? ` [policy=${policyScope}]`
-          : ` [policy=${policyScope}→${writeScope}, override]`
-        : "";
-      const textContent = `Remembered as \`${id}\` [${projectScope}, stored=${writeScope}]${policyMarker}${vaultLabel}\n${formatPersistenceSummary(persistence)}`;
+        if (project) {
+          const accessCandidates = getRecentSessionNoteAccesses(project.id)
+            .map((entry) => {
+              const cachedNote =
+                getSessionCachedNote(project.id, entry.vaultPath, entry.noteId) ??
+                getRecentSessionAccessNote(project.id, entry.vaultPath, entry.noteId);
+              return cachedNote
+                ? {
+                    note: cachedNote,
+                    accessedAt: entry.accessedAt,
+                    accessKind: entry.accessKind,
+                    score: entry.score,
+                  }
+                : null;
+            })
+            .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+          const autoRelationships = suggestAutoRelationships(note, accessCandidates);
+          if (autoRelationships.length > 0) {
+            note.relatedTo = autoRelationships;
+          }
+        }
 
-      const structuredContent: RememberResult = {
-        action: "remembered",
-        id,
-        title,
-        project: project ? { id: project.id, name: project.name } : undefined,
-        scope: writeScope,
-        policyScope,
-        vault: storageLabel(vault),
-        tags: tags || [],
-        lifecycle: note.lifecycle,
-        timestamp: now,
-        persistence,
-      };
+        await vault.storage.writeNote(note);
 
-      invalidateActiveProjectCache();
-      return {
-        content: [{ type: "text", text: textContent }],
-        structuredContent,
-      };
-    },
+        let embeddingStatus: { status: "written" | "skipped"; reason?: string } = {
+          status: "written",
+        };
+
+        const embedResult = await attempt("remember:embed", () =>
+          embedNote(vault.storage, note, now),
+        );
+        if (!embedResult.ok) {
+          embeddingStatus = { status: "skipped", reason: getErrorMessage(embedResult.error) };
+          console.error(`[embedding] Skipped for '${id}': ${embedResult.error}`);
+        }
+
+        const projectScope = describeProject(project);
+        const commitSummary = summary ?? extractSummary(cleanedContent);
+        const commitBody = formatCommitBody({
+          summary: commitSummary,
+          noteId: id,
+          noteTitle: title,
+          projectName: project?.name,
+          scope: writeScope,
+          tags: tags,
+        });
+        const commitMessage = `remember: ${title}`;
+        const commitFiles = [ctx.vaultManager.noteRelPath(vault, id)];
+        const commitStatus = await commitVaultWithProtection({
+          ctx,
+          vault,
+          commitMessage,
+          files: commitFiles,
+          commitBody,
+          allowProtectedBranch,
+          toolName: "remember",
+          noteProjectId: project?.id,
+        });
+        const pushStatus =
+          commitStatus.status === "committed"
+            ? await pushAfterMutation(ctx, vault)
+            : { status: "skipped" as const, reason: "commit-failed" as const };
+        const retry = buildMutationRetryContract({
+          commit: commitStatus,
+          commitMessage,
+          commitBody,
+          files: commitFiles,
+          cwd,
+          vault,
+          mutationApplied: true,
+        });
+        const persistence = buildPersistenceStatus({
+          storage: vault.storage,
+          id,
+          embedding: embeddingStatus,
+          commit: commitStatus,
+          push: pushStatus,
+          commitMessage,
+          commitBody,
+          retry,
+        });
+
+        const vaultLabel = ` [${storageLabel(vault)}]`;
+        const policyMarker = policyScope
+          ? writeScope === policyScope || scope === undefined
+            ? ` [policy=${policyScope}]`
+            : ` [policy=${policyScope}→${writeScope}, override]`
+          : "";
+        const textContent = `Remembered as \`${id}\` [${projectScope}, stored=${writeScope}]${policyMarker}${vaultLabel}\n${formatPersistenceSummary(persistence)}`;
+
+        const structuredContent: RememberResult = {
+          action: "remembered",
+          id,
+          title,
+          project: project ? { id: project.id, name: project.name } : undefined,
+          scope: writeScope,
+          policyScope,
+          vault: storageLabel(vault),
+          tags: tags || [],
+          lifecycle: note.lifecycle,
+          timestamp: now,
+          persistence,
+        };
+
+        invalidateActiveProjectCache();
+        return {
+          content: [{ type: "text", text: textContent }],
+          structuredContent,
+        };
+      },
+    ),
   );
 }

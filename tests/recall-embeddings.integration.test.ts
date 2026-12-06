@@ -6,6 +6,7 @@ import path from "path";
 import {
   callLocalMcp,
   callLocalMcpResponse,
+  execFileAsync,
   extractRememberedId,
   initTestRepo,
   initTestVaultRepo,
@@ -14,6 +15,7 @@ import {
   startFakeOpenAICompatibleEmbeddingServer,
   tempDirs,
 } from "./helpers/mcp.js";
+import { startHangingEmbeddingServer } from "./helpers/hanging-embedding-server.js";
 
 import { embedModel } from "../src/embeddings.js";
 import { RecallResultSchema } from "../src/structured-content.js";
@@ -109,6 +111,101 @@ This note has no embedding yet and should be found via recall.`,
       await embeddingServer.close();
     }
   }, 15000);
+
+  it("recall embeds a note without updatedAt once and treats it as current afterwards", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+    tempDirs.push(vaultDir);
+
+    await mkdir(path.join(vaultDir, "notes"), { recursive: true });
+    await writeFile(
+      path.join(vaultDir, "notes", "undated-recall-note.md"),
+      `---
+title: Undated recall note
+tags: [integration]
+lifecycle: permanent
+---
+
+This hand-written note has no updatedAt and should be embedded only once.`,
+      "utf-8",
+    );
+    const embeddingPath = path.join(vaultDir, "embeddings", "undated-recall-note.json");
+
+    const embeddingServer = await startFakeEmbeddingServer();
+
+    try {
+      await callLocalMcp(vaultDir, "recall", { query: "undated recall" }, embeddingServer.url);
+      const firstEmbedding = await readFile(embeddingPath, "utf-8");
+
+      await callLocalMcp(vaultDir, "recall", { query: "undated recall" }, embeddingServer.url);
+      const secondEmbedding = await readFile(embeddingPath, "utf-8");
+
+      expect(secondEmbedding).toBe(firstEmbedding);
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 30000);
+
+  it("get shows git-derived dates for an undated note and recall does not re-embed it", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+    tempDirs.push(vaultDir);
+    await initTestVaultRepo(vaultDir);
+
+    await mkdir(path.join(vaultDir, "notes"), { recursive: true });
+    const notePath = path.join(vaultDir, "notes", "undated-history-note.md");
+    const commitDates = (authoredAt: string, committedAt: string) => ({
+      env: { ...process.env, GIT_AUTHOR_DATE: authoredAt, GIT_COMMITTER_DATE: committedAt },
+      cwd: vaultDir,
+    });
+    await writeFile(
+      notePath,
+      "---\ntitle: Undated history note\ntags: [integration]\n---\n\nFirst draft of the note.",
+      "utf-8",
+    );
+    await execFileAsync("git", ["add", "notes"], { cwd: vaultDir });
+    await execFileAsync(
+      "git",
+      ["commit", "-m", "add note"],
+      commitDates("2024-01-01T10:00:00Z", "2024-01-02T10:00:00Z"),
+    );
+    await writeFile(
+      notePath,
+      "---\ntitle: Undated history note\ntags: [integration]\n---\n\nSecond draft of the note.",
+      "utf-8",
+    );
+    await execFileAsync("git", ["add", "notes"], { cwd: vaultDir });
+    await execFileAsync(
+      "git",
+      ["commit", "-m", "edit note"],
+      commitDates("2024-03-01T10:00:00Z", "2024-03-02T10:00:00Z"),
+    );
+    const embeddingPath = path.join(vaultDir, "embeddings", "undated-history-note.json");
+
+    const embeddingServer = await startFakeEmbeddingServer();
+
+    try {
+      const options = { ollamaUrl: embeddingServer.url, disableGit: false };
+      const got = await callLocalMcpResponse(
+        vaultDir,
+        "get",
+        { ids: ["undated-history-note"] },
+        options,
+      );
+      const notes = got.structuredContent?.["notes"] as
+        Array<{ createdAt: string; updatedAt: string }> | undefined;
+      expect(notes?.[0]?.createdAt).toBe("2024-01-01T10:00:00.000Z");
+      expect(notes?.[0]?.updatedAt).toBe("2024-03-02T10:00:00.000Z");
+
+      await callLocalMcp(vaultDir, "recall", { query: "undated history" }, options);
+      const firstEmbedding = await readFile(embeddingPath, "utf-8");
+
+      await callLocalMcp(vaultDir, "recall", { query: "undated history" }, options);
+      const secondEmbedding = await readFile(embeddingPath, "utf-8");
+
+      expect(secondEmbedding).toBe(firstEmbedding);
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 60000);
 
   it("remember and recall work with an OpenAI-compatible embedding provider", async () => {
     const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
@@ -298,6 +395,45 @@ This note has no embedding.`,
       await embeddingServer.close();
     }
   }, 15000);
+
+  it("remember still stores and commits the note when the embedding server never responds", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+    tempDirs.push(vaultDir);
+    await initTestVaultRepo(vaultDir);
+    const embeddingServer = await startHangingEmbeddingServer();
+
+    try {
+      const startedAt = Date.now();
+      const response = await callLocalMcpResponse(
+        vaultDir,
+        "remember",
+        {
+          title: "Hung embedding provider note",
+          content: "This note must be stored even though the embedding provider never answers.",
+          tags: ["integration"],
+          scope: "global",
+          summary: "Seed note for the embedding timeout test",
+        },
+        {
+          ollamaUrl: embeddingServer.url,
+          disableGit: false,
+          env: { EMBED_TIMEOUT_MS: "1000" },
+        },
+      );
+      const elapsedMs = Date.now() - startedAt;
+
+      const noteId = extractRememberedId(response.text);
+      expect(response.text).toContain("embedding skipped");
+      expect(response.text).toMatch(/timed out after 1000 ms.*EMBED_TIMEOUT_MS/);
+      expect(elapsedMs).toBeLessThan(8000);
+      await expect(stat(path.join(vaultDir, "notes", `${noteId}.md`))).resolves.toBeDefined();
+      await expect(stat(path.join(vaultDir, "embeddings", `${noteId}.json`))).rejects.toThrow();
+      const { stdout } = await execFileAsync("git", ["log", "--format=%s"], { cwd: vaultDir });
+      expect(stdout).toContain("remember: Hung embedding provider note");
+    } finally {
+      await embeddingServer.close();
+    }
+  }, 30000);
 
   it("fetches full note content via get by exact id", async () => {
     const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));

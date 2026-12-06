@@ -325,6 +325,36 @@ describe("MnemonicConfigStore", () => {
       defaultScope: "global",
     });
   });
+
+  it("persists every change when setters run concurrently and leaves no temp files", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mnemonic-config-"));
+    tempDirs.push(dir);
+
+    const store = new MnemonicConfigStore(dir);
+    const projectIds = Array.from({ length: 8 }, (_, index) => `project-${index}`);
+    const results = await Promise.allSettled(
+      projectIds.map((projectId, index) =>
+        store.setProjectPolicy({
+          projectId,
+          defaultScope: "global",
+          // Earlier writes are larger so they finish flushing after later ones.
+          protectedBranchPatterns: ["release/*".repeat((projectIds.length - index) * 5000)],
+          updatedAt: "2026-03-13T10:00:00.000Z",
+        }),
+      ),
+    );
+
+    expect(results.map((result) => result.status)).toEqual(projectIds.map(() => "fulfilled"));
+
+    const written: unknown = JSON.parse(await fs.readFile(path.join(dir, "config.json"), "utf-8"));
+    expect(written).toMatchObject({
+      projectMemoryPolicies: Object.fromEntries(
+        projectIds.map((projectId) => [projectId, { projectId }]),
+      ),
+    });
+    await expect(new MnemonicConfigStore(dir).load()).resolves.toEqual(await store.load());
+    expect(await fs.readdir(dir)).toEqual(["config.json"]);
+  });
 });
 
 describe("writeVaultSchemaVersion", () => {
@@ -537,7 +567,7 @@ describe("MnemonicConfigStore legacy project ids", () => {
         "github-com-acme-myapp": [attachment("canonical-lib", "github-com-acme-lib", ".mnemonic")],
         "https-github-com-acme-myapp": [
           attachment("legacy-lib", "https-github-com-acme-lib", ".mnemonic"),
-          attachment("legacy-other-folder", "https-github-com-acme-lib", ".other"),
+          attachment("legacy-other-folder", "https-github-com-acme-lib", ".mnemonic-other"),
         ],
       },
     });

@@ -14,6 +14,7 @@ import { checkBranchChange } from "../branch-tracker.js";
 import { backfillEmbeddingsAfterSync, removeStaleEmbeddings } from "./embed.js";
 import { expandHomePath } from "../paths.js";
 import { attempt as attemptFn, getErrorMessage } from "../error-utils.js";
+import { runInMutationQueue } from "./mutation-queue.js";
 
 const missingCwdHintText =
   "Note: no cwd was provided — only global memories were searched. Pass the project's absolute working directory to also search project memories.";
@@ -89,7 +90,12 @@ export async function ensureBranchSynced(ctx: ServerContext, cwd?: string): Prom
   const projectVault = await ctx.vaultManager.getProjectVaultIfExists(cwd);
 
   await Promise.all([
-    ctx.vaultManager.main.git.sync().then(async (result) => {
+    runInMutationQueue(async () => {
+      const result = await ctx.vaultManager.main.git.sync();
+      // The pull may have replaced config.json.
+      ctx.configStore.invalidateCache();
+      return result;
+    }).then(async (result) => {
       console.error(`[branch] Main vault sync: ${JSON.stringify(result)}`);
       const backfill = await backfillEmbeddingsAfterSync(
         ctx,
@@ -108,7 +114,7 @@ export async function ensureBranchSynced(ctx: ServerContext, cwd?: string): Prom
       return result;
     }),
     projectVault
-      ? projectVault.git.sync().then(async (result) => {
+      ? runInMutationQueue(() => projectVault.git.sync()).then(async (result) => {
           console.error(`[branch] Project vault sync: ${JSON.stringify(result)}`);
           const backfill = await backfillEmbeddingsAfterSync(
             ctx,
@@ -153,12 +159,14 @@ async function syncAttachedVaultsOnBranchChange(
   for (const attConfig of enabledAttachments) {
     const label = `attached:${attConfig.projectSlug}`;
     const resolvedLocalPath = path.resolve(expandHomePath(attConfig.localPath));
-    const fetchResult = await attemptFn("branch-sync:attachment-fetch", async () => {
-      const git = simpleGit(resolvedLocalPath);
-      await git.fetch("origin");
-      const newTipResult = await git.raw(["rev-parse", attConfig.branch]).catch(() => null);
-      return newTipResult?.trim() ?? "";
-    });
+    const fetchResult = await runInMutationQueue(() =>
+      attemptFn("branch-sync:attachment-fetch", async () => {
+        const git = simpleGit(resolvedLocalPath);
+        await git.fetch("origin");
+        const newTipResult = await git.raw(["rev-parse", attConfig.branch]).catch(() => null);
+        return newTipResult?.trim() ?? "";
+      }),
+    );
 
     if (!fetchResult.ok) {
       console.error(`[branch] ${label}: fetch failed — ${getErrorMessage(fetchResult.error)}`);
@@ -172,10 +180,12 @@ async function syncAttachedVaultsOnBranchChange(
           ? { ...a, branchTipHash: newTip, updatedAt: new Date().toISOString() }
           : a,
       );
-      await ctx.configStore.setProjectAttachments(projectId, updatedConfigs);
-      ctx.vaultManager.clearAttachmentCaches();
-      ctx.vaultManager.setAttachmentConfigs(projectId, updatedConfigs);
-      const loadedVaults = await ctx.vaultManager.loadAttachmentsForProject(projectId);
+      const loadedVaults = await runInMutationQueue(async () => {
+        await ctx.configStore.setProjectAttachments(projectId, updatedConfigs);
+        ctx.vaultManager.clearAttachmentCaches();
+        ctx.vaultManager.setAttachmentConfigs(projectId, updatedConfigs);
+        return ctx.vaultManager.loadAttachmentsForProject(projectId);
+      });
       const staleVault = loadedVaults.find(
         (v) => v.attachmentRef?.projectSlug === attConfig.projectSlug,
       );

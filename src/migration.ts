@@ -1,6 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
-import matter from "gray-matter";
+import { parseFrontmatter } from "./frontmatter.js";
 
 import { getErrorMessage, debugLog } from "./error-utils.js";
 import {
@@ -144,7 +144,20 @@ export class Migrator {
           const currentSchemaVersion = await readVaultSchemaVersionForMigration(
             vault.storage.vaultPath,
           );
-          const nextSchemaVersion = this.getLatestSchemaVersion(currentSchemaVersion, [migration]);
+          const earlierPending = await this.getEarlierPendingMigrations(
+            currentSchemaVersion,
+            migration,
+          );
+          const nextSchemaVersion =
+            earlierPending.length > 0
+              ? currentSchemaVersion
+              : this.getLatestSchemaVersion(currentSchemaVersion, [migration]);
+
+          if (earlierPending.length > 0) {
+            migrationResult.warnings.push(
+              `Schema version stays at ${currentSchemaVersion} because earlier migrations are still pending: ${earlierPending.map((pending) => pending.name).join(", ")}`,
+            );
+          }
           const filesToCommit = new Set(
             migrationResult.modifiedNoteIds.map((id) => `${vault.notesRelDir}/${id}.md`),
           );
@@ -320,6 +333,25 @@ export class Migrator {
     return 0;
   }
 
+  private async getEarlierPendingMigrations(
+    currentSchemaVersion: string,
+    migration: Migration,
+  ): Promise<Migration[]> {
+    const targetVersion = migration.maxSchemaVersion ?? migration.minSchemaVersion;
+    if (!targetVersion) return [];
+
+    const target = this.parseVersion(targetVersion);
+    const pending = await this.getPendingMigrations(currentSchemaVersion);
+    return pending.filter((other) => {
+      const otherVersion = other.maxSchemaVersion ?? other.minSchemaVersion;
+      return (
+        other.name !== migration.name &&
+        otherVersion !== undefined &&
+        this.compareVersions(this.parseVersion(otherVersion), target) < 0
+      );
+    });
+  }
+
   private getLatestSchemaVersion(currentSchemaVersion: string, migrations: Migration[]): string {
     let latest = currentSchemaVersion;
 
@@ -464,7 +496,7 @@ function createV011BackfillLifecycleMigration(): Migration {
         try {
           const notePath = path.join(vault.storage.notesDir, `${note.id}.md`);
           const raw = await fs.readFile(notePath, "utf-8");
-          const parsed = matter(raw);
+          const parsed = parseFrontmatter(raw);
           if (
             parsed.data["lifecycle"] === "temporary" ||
             parsed.data["lifecycle"] === "permanent"
@@ -736,7 +768,7 @@ function createV015NormalizeProjectIdsMigration(): Migration {
             path.join(vault.storage.notesDir, `${note.id}.md`),
             "utf-8",
           );
-          const storedProject = matter(raw).data["project"];
+          const storedProject = parseFrontmatter(raw).data["project"];
           if (
             typeof storedProject !== "string" ||
             canonicalProjectId(storedProject) === storedProject

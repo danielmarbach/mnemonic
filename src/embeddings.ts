@@ -1,3 +1,5 @@
+import { isIPv4 } from "node:net";
+
 import type {
   EmbeddingCompatibilityKey,
   EmbeddingDimensions,
@@ -51,6 +53,7 @@ export type EmbeddingProviderConfig =
       readonly baseUrl: string;
       readonly model: EmbeddingModelId;
       readonly metric: EmbeddingMetric;
+      readonly timeoutMs: number;
     }
   | {
       readonly kind: "openai-compatible";
@@ -59,6 +62,7 @@ export type EmbeddingProviderConfig =
       readonly model: EmbeddingModelId;
       readonly dimensions?: EmbeddingDimensions;
       readonly metric: EmbeddingMetric;
+      readonly timeoutMs: number;
     }
   | {
       readonly kind: "openai";
@@ -67,6 +71,7 @@ export type EmbeddingProviderConfig =
       readonly model: EmbeddingModelId;
       readonly dimensions?: EmbeddingDimensions;
       readonly metric: EmbeddingMetric;
+      readonly timeoutMs: number;
     }
   | {
       readonly kind: "gemini";
@@ -75,6 +80,7 @@ export type EmbeddingProviderConfig =
       readonly model: EmbeddingModelId;
       readonly dimensions?: EmbeddingDimensions;
       readonly metric: EmbeddingMetric;
+      readonly timeoutMs: number;
     };
 
 export type EmbeddingCompatibility =
@@ -90,6 +96,9 @@ const DEFAULT_GEMINI_MODEL = "gemini-embedding-2";
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com";
 const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 const DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434";
+const DEFAULT_EMBED_TIMEOUT_MS = 120_000;
+const MIN_EMBED_TIMEOUT_MS = 1000;
+const MAX_EMBED_TIMEOUT_MS = 600_000;
 const COSINE_METRIC = embeddingMetric("cosine");
 
 const EmbeddingVectorSchema = z.array(z.number()).nonempty();
@@ -117,9 +126,10 @@ function validateOllamaUrl(url: string): string {
     );
   }
   const host = parsed.hostname;
-  const isLocalhost = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  const isLocalhost = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
   const isPrivate =
-    /^10\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^192\.168\./.test(host);
+    isIPv4(host) &&
+    (/^10\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^192\.168\./.test(host));
   if (!isLocalhost && !isPrivate) {
     throw new OllamaUrlError(
       "OLLAMA_URL must resolve to a localhost or private-network address",
@@ -143,6 +153,17 @@ function parseDimensions(value: string | undefined): EmbeddingDimensions | undef
     throw new EmbeddingConfigurationError("EMBED_DIMENSIONS must be a positive integer");
   }
   return embeddingDimensions(parsed);
+}
+
+function parseTimeoutMs(value: string | undefined): number {
+  if (value === undefined || value.trim() === "") return DEFAULT_EMBED_TIMEOUT_MS;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < MIN_EMBED_TIMEOUT_MS || parsed > MAX_EMBED_TIMEOUT_MS) {
+    throw new EmbeddingConfigurationError(
+      `EMBED_TIMEOUT_MS must be an integer between ${MIN_EMBED_TIMEOUT_MS} and ${MAX_EMBED_TIMEOUT_MS} (got '${value}')`,
+    );
+  }
+  return parsed;
 }
 
 function envValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
@@ -195,6 +216,7 @@ export function resolveEmbeddingProviderConfig(
 ): EmbeddingProviderConfig {
   const kind = parseProviderKind(env["EMBED_PROVIDER"]);
   const dimensions = parseDimensions(env["EMBED_DIMENSIONS"]);
+  const timeoutMs = parseTimeoutMs(env["EMBED_TIMEOUT_MS"]);
 
   switch (kind) {
     case "ollama":
@@ -203,6 +225,7 @@ export function resolveEmbeddingProviderConfig(
         baseUrl: validateOllamaUrl(envValue(env, "OLLAMA_URL") ?? DEFAULT_OLLAMA_BASE_URL),
         model: embeddingModelId(envValue(env, "EMBED_MODEL") ?? DEFAULT_OLLAMA_MODEL),
         metric: COSINE_METRIC,
+        timeoutMs,
       };
     case "openai-compatible":
       return {
@@ -215,6 +238,7 @@ export function resolveEmbeddingProviderConfig(
         model: embeddingModelId(requireEnv(envValue(env, "EMBED_MODEL"), "EMBED_MODEL", kind)),
         dimensions,
         metric: COSINE_METRIC,
+        timeoutMs,
       };
     case "openai":
       return {
@@ -224,6 +248,7 @@ export function resolveEmbeddingProviderConfig(
         model: embeddingModelId(envValue(env, "EMBED_MODEL") ?? DEFAULT_OPENAI_MODEL),
         dimensions,
         metric: COSINE_METRIC,
+        timeoutMs,
       };
     case "gemini":
       return {
@@ -233,11 +258,30 @@ export function resolveEmbeddingProviderConfig(
         model: embeddingModelId(envValue(env, "EMBED_MODEL") ?? DEFAULT_GEMINI_MODEL),
         dimensions,
         metric: COSINE_METRIC,
+        timeoutMs,
       };
     default: {
       const exhaustive: never = kind;
       throw new EmbeddingConfigurationError(`Unhandled embedding provider: ${exhaustive}`);
     }
+  }
+}
+
+async function withEmbeddingTimeout<T>(
+  label: string,
+  timeoutMs: number,
+  request: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    return await request(signal);
+  } catch (error) {
+    if (signal.aborted) {
+      throw new EmbeddingProviderError(
+        `${label} embedding request timed out after ${timeoutMs} ms; raise EMBED_TIMEOUT_MS if the provider is just slow`,
+      );
+    }
+    throw error;
   }
 }
 
@@ -248,11 +292,18 @@ class OllamaEmbeddingProvider implements EmbeddingProvider {
     this.identity = createIdentity(config);
   }
 
-  async embed(text: string): Promise<EmbeddingResult> {
+  embed(text: string): Promise<EmbeddingResult> {
+    return withEmbeddingTimeout("Ollama", this.config.timeoutMs, (signal) =>
+      this.request(text, signal),
+    );
+  }
+
+  private async request(text: string, signal: AbortSignal): Promise<EmbeddingResult> {
     const res = await fetch(`${this.config.baseUrl}/api/embed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: this.config.model, input: text, truncate: true }),
+      signal,
     });
 
     if (!res.ok) {
@@ -294,7 +345,13 @@ class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
     this.identity = createIdentity(config);
   }
 
-  async embed(text: string): Promise<EmbeddingResult> {
+  embed(text: string): Promise<EmbeddingResult> {
+    return withEmbeddingTimeout(this.config.kind, this.config.timeoutMs, (signal) =>
+      this.request(text, signal),
+    );
+  }
+
+  private async request(text: string, signal: AbortSignal): Promise<EmbeddingResult> {
     const endpoint = new URL("/v1/embeddings", this.config.baseUrl);
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (this.config.apiKey) {
@@ -314,6 +371,7 @@ class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
       method: "POST",
       headers,
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!res.ok) {
@@ -349,7 +407,13 @@ class GeminiEmbeddingProvider implements EmbeddingProvider {
     this.identity = createIdentity(config);
   }
 
-  async embed(text: string): Promise<EmbeddingResult> {
+  embed(text: string): Promise<EmbeddingResult> {
+    return withEmbeddingTimeout("gemini", this.config.timeoutMs, (signal) =>
+      this.request(text, signal),
+    );
+  }
+
+  private async request(text: string, signal: AbortSignal): Promise<EmbeddingResult> {
     const modelPath = this.config.model.startsWith("models/")
       ? this.config.model
       : `models/${this.config.model}`;
@@ -369,6 +433,7 @@ class GeminiEmbeddingProvider implements EmbeddingProvider {
         "x-goog-api-key": this.config.apiKey,
       },
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!res.ok) {

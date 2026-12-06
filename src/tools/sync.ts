@@ -13,6 +13,7 @@ import { projectParam, resolveProject as resolveProjectFromModule } from "../hel
 import { invalidateActiveProjectCache } from "../cache.js";
 import { backfillEmbeddingsAfterSync, removeStaleEmbeddings } from "../helpers/embed.js";
 import { attempt, getErrorMessage } from "../error-utils.js";
+import { runInMutationQueue } from "../helpers/mutation-queue.js";
 import { expandHomePath } from "../paths.js";
 import { syncDocumentSource } from "../document-sync.js";
 import type { DocumentSourceAttachmentConfig } from "../vault.js";
@@ -91,7 +92,12 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
 
       // Always sync main vault
       const mainVaultPath = ctx.vaultManager.main.storage.vaultPath;
-      const mainResult = await ctx.vaultManager.main.git.sync();
+      const mainResult = await runInMutationQueue(async () => {
+        const result = await ctx.vaultManager.main.git.sync();
+        // The pull may have replaced config.json.
+        ctx.configStore.invalidateCache();
+        return result;
+      });
       lines.push(...formatSyncResult(mainResult, "main vault", mainVaultPath));
       const mainBackfill = await backfillEmbeddingsAfterSync(
         ctx,
@@ -121,7 +127,7 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
         const projectVault = await ctx.vaultManager.getProjectVaultIfExists(cwd);
         if (projectVault) {
           const projectVaultPath = projectVault.storage.vaultPath;
-          const projectResult = await projectVault.git.sync();
+          const projectResult = await runInMutationQueue(() => projectVault.git.sync());
           lines.push(...formatSyncResult(projectResult, "project vault", projectVaultPath));
           const projectBackfill = await backfillEmbeddingsAfterSync(
             ctx,
@@ -164,13 +170,17 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
           for (const attConfig of enabledAttachments) {
             const label = `attached:${attConfig.projectSlug}`;
             const resolvedLocalPath = path.resolve(expandHomePath(attConfig.localPath));
-            const fetchResult = await attempt("sync:attachment-fetch", async () => {
-              const git = simpleGit(resolvedLocalPath);
-              await git.fetch("origin");
-              const newTipResult = await git.raw(["rev-parse", attConfig.branch]).catch(() => null);
-              const newTip = newTipResult?.trim() ?? "";
-              return newTip;
-            });
+            const fetchResult = await runInMutationQueue(() =>
+              attempt("sync:attachment-fetch", async () => {
+                const git = simpleGit(resolvedLocalPath);
+                await git.fetch("origin");
+                const newTipResult = await git
+                  .raw(["rev-parse", attConfig.branch])
+                  .catch(() => null);
+                const newTip = newTipResult?.trim() ?? "";
+                return newTip;
+              }),
+            );
             if (!fetchResult.ok) {
               lines.push(`${label}: fetch failed — ${getErrorMessage(fetchResult.error)}`);
               continue;
@@ -182,10 +192,12 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
                   ? { ...a, branchTipHash: newTip, updatedAt: new Date().toISOString() }
                   : a,
               );
-              await ctx.configStore.setProjectAttachments(project.id, updatedConfigs);
-              ctx.vaultManager.clearAttachmentCaches();
-              ctx.vaultManager.setAttachmentConfigs(project.id, updatedConfigs);
-              const loadedVaults = await ctx.vaultManager.loadAttachmentsForProject(project.id);
+              const loadedVaults = await runInMutationQueue(async () => {
+                await ctx.configStore.setProjectAttachments(project.id, updatedConfigs);
+                ctx.vaultManager.clearAttachmentCaches();
+                ctx.vaultManager.setAttachmentConfigs(project.id, updatedConfigs);
+                return ctx.vaultManager.loadAttachmentsForProject(project.id);
+              });
               const staleVault = loadedVaults.find(
                 (v) => v.attachmentRef?.projectSlug === attConfig.projectSlug,
               );

@@ -54,6 +54,7 @@ describe("commitVaultWithProtection", () => {
       files: ["notes/test.md"],
       allowProtectedBranch: false,
       toolName: "test-tool",
+      noteProjectId: undefined,
     });
 
     expect(result).toEqual({ status: "committed" });
@@ -189,6 +190,7 @@ describe("commitVaultWithProtection", () => {
       files: ["notes/test.md"],
       allowProtectedBranch: false,
       toolName: "test-tool",
+      noteProjectId: undefined,
     });
 
     expect(result.status).toBe("failed");
@@ -227,6 +229,7 @@ describe("commitVaultWithProtection", () => {
       files: ["notes/test.md"],
       allowProtectedBranch: false,
       toolName: "test-tool",
+      noteProjectId: undefined,
     });
 
     expect(result).toEqual({ status: "committed" });
@@ -248,6 +251,7 @@ describe("commitVaultWithProtection", () => {
       files: ["notes/test.md"],
       allowProtectedBranch: false,
       toolName: "test-tool",
+      noteProjectId: undefined,
     });
 
     expect(result).toEqual({ status: "failed", reason: "error", error: "Vault is read-only." });

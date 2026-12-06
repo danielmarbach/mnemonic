@@ -1,10 +1,11 @@
+import path from "node:path";
 import type { Note, NoteMetadata, NoteLifecycle, NoteRole } from "../storage.js";
 import { hasNoteContent } from "../storage.js";
 import { mapWithConcurrency } from "../concurrency.js";
 import type { ServerContext } from "../server-context.js";
 import type { Vault } from "../vault.js";
 import type { PersistenceStatus } from "../structured-content.js";
-import { getOrBuildVaultNoteList } from "../cache.js";
+import { evictRecentSessionNotes, getOrBuildVaultNoteList } from "../cache.js";
 import { resolveProject } from "./project.js";
 import {
   formatCommitBody,
@@ -231,6 +232,9 @@ export async function moveNoteBetweenVaults(
   const { note, vault: sourceVault } = found;
   const finalNote = noteToWrite ?? note;
   const embedding = await sourceVault.storage.readEmbedding(note.id);
+  const sourceProjectId = note.project ?? undefined;
+  const targetNoteProjectId =
+    targetVault.provenance === "project-local" ? (targetProjectId ?? note.project) : undefined;
 
   const preChecks = await Promise.all([
     checkVaultProtectedBranch({
@@ -238,15 +242,14 @@ export async function moveNoteBetweenVaults(
       vault: sourceVault,
       allowProtectedBranch,
       toolName: "move_memory",
-      noteProjectId: note.project ?? undefined,
+      noteProjectId: sourceProjectId,
     }),
     checkVaultProtectedBranch({
       ctx,
       vault: targetVault,
       allowProtectedBranch,
       toolName: "move_memory",
-      noteProjectId:
-        targetVault.provenance === "project-local" ? (targetProjectId ?? note.project) : undefined,
+      noteProjectId: targetNoteProjectId,
     }),
   ]);
 
@@ -262,59 +265,79 @@ export async function moveNoteBetweenVaults(
   }
 
   await sourceVault.storage.deleteNote(note.id);
+  evictRecentSessionNotes([note.id]);
 
   const sourceVaultLabel = storageLabel(sourceVault);
   const targetVaultLabel = storageLabel(targetVault);
 
-  const targetCommitBody = formatCommitBody({
-    summary: `Moved from ${sourceVaultLabel} to ${targetVaultLabel}`,
-    noteId: finalNote.id,
-    noteTitle: finalNote.title,
-    projectName: finalNote.projectName,
-  });
-  const targetCommitMessage = `move: ${finalNote.title}`;
-  const targetCommitFiles = [ctx.vaultManager.noteRelPath(targetVault, finalNote.id)];
+  const targetAttempt = {
+    vault: targetVault,
+    commitMessage: `move: ${finalNote.title}`,
+    commitBody: formatCommitBody({
+      summary: `Moved from ${sourceVaultLabel} to ${targetVaultLabel}`,
+      noteId: finalNote.id,
+      noteTitle: finalNote.title,
+      projectName: finalNote.projectName,
+    }),
+    files: [ctx.vaultManager.noteRelPath(targetVault, finalNote.id)],
+  };
   const targetCommit = await commitVaultWithProtection({
     ctx,
     vault: targetVault,
-    commitMessage: targetCommitMessage,
-    files: targetCommitFiles,
-    commitBody: targetCommitBody,
+    commitMessage: targetAttempt.commitMessage,
+    files: targetAttempt.files,
+    commitBody: targetAttempt.commitBody,
     allowProtectedBranch,
     toolName: "move_memory",
+    noteProjectId: targetNoteProjectId,
   });
 
-  const sourceCommitBody = formatCommitBody({
-    summary: `Moved to ${targetVaultLabel}`,
-    noteId: finalNote.id,
-    noteTitle: finalNote.title,
-    projectName: finalNote.projectName,
-  });
-  await commitVaultWithProtection({
-    ctx,
+  const sourceAttempt = {
     vault: sourceVault,
     commitMessage: `move: ${finalNote.title}`,
+    commitBody: formatCommitBody({
+      summary: `Moved to ${targetVaultLabel}`,
+      noteId: finalNote.id,
+      noteTitle: finalNote.title,
+      projectName: finalNote.projectName,
+    }),
     files: [ctx.vaultManager.noteRelPath(sourceVault, finalNote.id)],
-    commitBody: sourceCommitBody,
+  };
+  const sourceCommit = await commitVaultWithProtection({
+    ctx,
+    vault: sourceVault,
+    commitMessage: sourceAttempt.commitMessage,
+    files: sourceAttempt.files,
+    commitBody: sourceAttempt.commitBody,
     allowProtectedBranch,
     toolName: "move_memory",
+    noteProjectId: sourceProjectId,
   });
+
   const targetPush =
     targetCommit.status === "committed"
       ? await pushAfterMutation(ctx, targetVault)
       : { status: "skipped" as const, reason: "commit-failed" as const };
-  const retry = buildMutationRetryContract({
-    commit: targetCommit,
-    commitMessage: targetCommitMessage,
-    commitBody: targetCommitBody,
-    files: targetCommitFiles,
-    cwd,
-    vault: targetVault,
-    mutationApplied: true,
-  });
-  if (sourceVault !== targetVault) {
+  if (sourceVault !== targetVault && sourceCommit.status === "committed") {
     await pushAfterMutation(ctx, sourceVault);
   }
+
+  const sourceCommitFailed = targetCommit.status !== "failed" && sourceCommit.status === "failed";
+  const reported = sourceCommitFailed
+    ? { ...sourceAttempt, commit: sourceCommit }
+    : { ...targetAttempt, commit: targetCommit };
+  const reportedPush = sourceCommitFailed
+    ? { status: "skipped" as const, reason: "commit-failed" as const }
+    : targetPush;
+  const retry = buildMutationRetryContract({
+    commit: reported.commit,
+    commitMessage: reported.commitMessage,
+    commitBody: reported.commitBody,
+    files: reported.files,
+    cwd,
+    vault: reported.vault,
+    mutationApplied: true,
+  });
 
   return {
     note: finalNote,
@@ -324,10 +347,10 @@ export async function moveNoteBetweenVaults(
       embedding: embedding
         ? { status: "written" }
         : { status: "skipped", reason: "no-source-embedding" },
-      commit: targetCommit,
-      push: targetPush,
-      commitMessage: targetCommitMessage,
-      commitBody: targetCommitBody,
+      commit: reported.commit,
+      push: reportedPush,
+      commitMessage: reported.commitMessage,
+      commitBody: reported.commitBody,
       retry,
     }),
   };
@@ -340,10 +363,38 @@ export async function moveNoteBetweenVaults(
  */
 const RELATIONSHIP_CLEANUP_CONCURRENCY = 32;
 
+/** Every mutable vault whose notes `removeRelationshipsToNoteIds` would rewrite for these ids. */
+export async function findVaultsReferencingNoteIds(
+  ctx: ServerContext,
+  noteIds: Iterable<string>,
+): Promise<Vault[]> {
+  const ids = new Set(noteIds);
+  const referencing: Vault[] = [];
+  for (const vault of ctx.vaultManager.allKnownVaultsMutable()) {
+    const notes = await vault.storage.listNotes();
+    if (notes.some((note) => filterRelationships(note.relatedTo, ids) !== note.relatedTo)) {
+      referencing.push(vault);
+    }
+  }
+  return referencing;
+}
+
+/** The project id `commitVaultWithProtection` must use for this vault, so pre-check and commit agree. */
+export async function resolveVaultProjectId(
+  ctx: ServerContext,
+  vault: Vault,
+  fallbackProjectId: string | undefined,
+): Promise<string | undefined> {
+  if (vault.provenance !== "project-local") return fallbackProjectId;
+  const project = await resolveProject(ctx, path.resolve(vault.storage.vaultPath, ".."));
+  return project?.id ?? fallbackProjectId;
+}
+
 export async function removeRelationshipsToNoteIds(
   ctx: ServerContext,
   noteIds: string[],
 ): Promise<Map<Vault, string[]>> {
+  evictRecentSessionNotes(noteIds);
   const vaultChanges = new Map<Vault, string[]>();
 
   // Collect every (vault, note) pair first (each `listNotes` is itself bounded
