@@ -33,6 +33,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - A note that was forgotten, consolidated away or moved is no longer offered as an auto-relate candidate. `remember` and `update` could link a new note to a note deleted earlier in the session, committing a relationship to an id that no longer exists, and compared against the pre-update text of a note updated in the session.
 - Config-changing tool calls that run at the same time (`set_project_memory_policy`, `set_project_identity`, the attachment tools, `sync`) all succeed. They shared one `config.json.tmp` file, so all but one failed with `ENOENT`, and an older snapshot of the config could be the one left on disk.
 - A config change made after `execute_migration` or after `sync` pulled the main vault no longer writes back the config the server read at startup. The next policy, identity or attachment change reverted the migration's schema version, so the migration showed as pending again, and discarded settings pulled from another machine.
+- Three or more simultaneous `recall`, `get` or `sync` calls on a document-source attachment no longer rebuild its index concurrently. The per-attachment lock let every waiter proceed at once after the first holder finished, so builds could overwrite and delete each other's chunk embeddings and publish generations out of order.
 
 ## [1.0.0] - 2026-10-16
 

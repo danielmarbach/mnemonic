@@ -4,6 +4,7 @@ import { access } from "fs/promises";
 import path from "path";
 import { simpleGit, SimpleGit } from "simple-git";
 import { GitLockRetriesExhaustedError } from "./domain-errors.js";
+import { runExclusive } from "./concurrency.js";
 
 const mutationLocks = new Map<string, Promise<void>>();
 
@@ -373,25 +374,8 @@ export class GitOps {
     });
   }
 
-  private async withMutationLock<T>(operation: () => Promise<T>): Promise<T> {
-    const previous = mutationLocks.get(this.gitRoot) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-
-    mutationLocks.set(this.gitRoot, current);
-
-    await previous;
-
-    try {
-      return await operation();
-    } finally {
-      release();
-      if (mutationLocks.get(this.gitRoot) === current) {
-        mutationLocks.delete(this.gitRoot);
-      }
-    }
+  private withMutationLock<T>(operation: () => Promise<T>): Promise<T> {
+    return runExclusive(mutationLocks, this.gitRoot, operation);
   }
 
   private async retryLockErrors<T>(operationName: string, operation: () => Promise<T>): Promise<T> {

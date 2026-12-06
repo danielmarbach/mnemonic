@@ -230,6 +230,61 @@ describe("generation-storage", () => {
       expect(b).toBe("b");
     });
 
+    it("runs four or more concurrent callers one at a time in arrival order", async () => {
+      let active = 0;
+      let maxActive = 0;
+      const events: string[] = [];
+
+      const run = (tag: string) =>
+        withGenerationLock(PROJECT, "att-1", async () => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          events.push(`${tag}:start`);
+          await new Promise((r) => setTimeout(r, 10));
+          events.push(`${tag}:end`);
+          active -= 1;
+          return tag;
+        });
+
+      const results = await Promise.all([run("a"), run("b"), run("c"), run("d")]);
+
+      expect(results).toEqual(["a", "b", "c", "d"]);
+      expect(maxActive).toBe(1);
+      expect(events).toEqual([
+        "a:start",
+        "a:end",
+        "b:start",
+        "b:end",
+        "c:start",
+        "c:end",
+        "d:start",
+        "d:end",
+      ]);
+    });
+
+    it("does not let a rejected holder block or fail later waiters", async () => {
+      const order: string[] = [];
+
+      const first = withGenerationLock(PROJECT, "att-1", async () => {
+        order.push("first");
+        await new Promise((r) => setTimeout(r, 10));
+        throw new Error("boom");
+      });
+      const second = withGenerationLock(PROJECT, "att-1", async () => {
+        order.push("second");
+        return "second";
+      });
+      const third = withGenerationLock(PROJECT, "att-1", async () => {
+        order.push("third");
+        return "third";
+      });
+
+      await expect(first).rejects.toThrow("boom");
+      await expect(second).resolves.toBe("second");
+      await expect(third).resolves.toBe("third");
+      expect(order).toEqual(["first", "second", "third"]);
+    });
+
     it("allows concurrent operations on different keys", async () => {
       let active = 0;
       let maxActive = 0;

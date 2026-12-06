@@ -98,7 +98,7 @@ import {
   collectDocumentChunkCandidates,
   getDocumentSourceAttachmentIds,
 } from "../document-recall.js";
-import { getCurrentGeneration, withGenerationLock } from "../generation-storage.js";
+import { getCurrentGeneration } from "../generation-storage.js";
 import { lazyLoadGeneration } from "../document-lazy-load.js";
 
 export function registerRecallTool(server: McpServer, ctx: ServerContext): void {
@@ -707,16 +707,13 @@ export function registerRecallTool(server: McpServer, ctx: ServerContext): void 
                 (a) => a.attachmentId === attachmentId && a.kind === "document-source",
               );
               if (!docConfig || docConfig.kind !== "document-source") return;
-              await withGenerationLock(project.id, attachmentId, async () => {
-                if (getCurrentGeneration(project.id, attachmentId)) return;
-                await lazyLoadGeneration(
-                  project.id,
-                  attachmentId,
-                  docConfig,
-                  ctx,
-                  docSourceBase,
-                ).catch(() => null);
-              });
+              await lazyLoadGeneration(
+                project.id,
+                attachmentId,
+                docConfig,
+                ctx,
+                docSourceBase,
+              ).catch(() => null);
             }),
           );
 

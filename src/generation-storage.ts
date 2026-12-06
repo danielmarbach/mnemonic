@@ -1,5 +1,5 @@
 import type { DocumentGeneration } from "./retrieval-document.js";
-import { attempt } from "./error-utils.js";
+import { runExclusive } from "./concurrency.js";
 
 interface AttachmentGenerationState {
   current: DocumentGeneration | null;
@@ -100,36 +100,20 @@ export function clearAllGenerations(): void {
 }
 
 /**
- * Single-flight coordination for a given {projectId, attachmentId}.
+ * Mutual exclusion for a given {projectId, attachmentId}.
  *
  * Prevents concurrent sync and lazy-load from racing on the same attachment by
- * serializing work: if an operation is already in flight for the key, the
- * caller waits for it to settle before proceeding. Callers should re-check
+ * running callers one at a time in arrival order. Callers should re-check
  * `getCurrentGeneration` inside `fn` and short-circuit if the generation was
- * already produced by a sibling operation.
+ * already produced by a sibling operation. Not re-entrant: acquiring the same
+ * key from inside `fn` deadlocks.
  */
-const inflight = new Map<string, Promise<unknown>>();
+const inflight = new Map<string, Promise<void>>();
 
-export async function withGenerationLock<T>(
+export function withGenerationLock<T>(
   projectId: string,
   attachmentId: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const key = stateKey(projectId, attachmentId);
-  const existing = inflight.get(key);
-  if (existing) {
-    // A sibling operation is in flight for this key. Wait for it to settle so
-    // the caller can re-evaluate whether work is still needed (e.g. it may now
-    // find the generation already published and return early).
-    await existing.catch(() => {});
-  }
-  const promise = fn();
-  inflight.set(key, promise);
-  const result = await attempt("generation-lock:fn", () => promise);
-  // Only delete if still ours; a subsequent caller may have replaced it.
-  if (inflight.get(key) === promise) {
-    inflight.delete(key);
-  }
-  if (!result.ok) throw result.error;
-  return result.value;
+  return runExclusive(inflight, stateKey(projectId, attachmentId), fn);
 }
