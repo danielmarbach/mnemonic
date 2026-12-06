@@ -1,3 +1,5 @@
+import { attempt } from "./error-utils.js";
+
 /**
  * Bounded-concurrency primitives.
  *
@@ -49,4 +51,29 @@ export async function mapWithConcurrency<T, R>(
   });
   await Promise.all(workers);
   return results;
+}
+
+// Per-key mutex: each caller waits for its predecessor, so a rejection never poisons later waiters.
+export async function runExclusive<T>(
+  locks: Map<string, Promise<void>>,
+  key: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  locks.set(key, current);
+
+  await previous;
+
+  const result = await attempt("run-exclusive:operation", operation);
+  release();
+  if (locks.get(key) === current) {
+    locks.delete(key);
+  }
+  if (!result.ok) throw result.error;
+  return result.value;
 }
