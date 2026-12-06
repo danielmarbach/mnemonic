@@ -40,6 +40,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - Mutating tool calls that overlap in one session no longer lose each other's changes. `remember`, `update`, `forget`, `move_memory`, `relate`, `unrelate`, the mutating `consolidate` strategies and non-dry-run `execute_migration` now run one at a time in arrival order. Three parallel `relate` calls from one note used to leave only one relation on it, and parallel `update` calls could report success while their changes were overwritten.
 - `forget` and `consolidate` `execute-merge` in delete mode check the protected-branch policy for every vault whose notes they rewrite while removing references to the deleted note, before changing anything. They only checked the vault holding the deleted note, so a project vault on a protected branch was rewritten without consent and left uncommitted. `forget` also used the forgotten note's project when committing in another project's vault, which blocked the commit under an allowing policy.
 - A note without a usable `updatedAt` is no longer re-embedded on every `recall` and `sync`, and no longer shows as updated just now. A missing or unparseable `updatedAt` now reads as the note's `createdAt`, and a missing `createdAt` as 1970-01-01, instead of the current time.
+- `OLLAMA_URL` accepts the IPv6 loopback address `http://[::1]:11434`, and no longer treats host names that merely start like a private address, such as `10.example.com`, as private.
 
 ## [1.0.0] - 2026-10-16
 
