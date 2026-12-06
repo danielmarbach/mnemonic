@@ -262,6 +262,47 @@ Test note body`;
       process.env.DISABLE_GIT = "true";
     });
 
+    it("skips ---js notes without executing them and keeps listings working", async () => {
+      await initGitRepoWithCommit(repoDir, "# Init");
+      delete process.env.DISABLE_GIT;
+
+      const markerPath = path.join(tempDir, "executed.marker");
+      const notesDir = path.join(repoDir, ".mnemonic", "notes");
+      await fs.mkdir(notesDir, { recursive: true });
+      await fs.writeFile(
+        path.join(notesDir, "evil-note.md"),
+        `---js\n{ title: (require('fs').writeFileSync(${JSON.stringify(markerPath)}, 'executed'), 'pwned'), tags: [] }\n---\nbody\n`,
+      );
+      await fs.writeFile(
+        path.join(notesDir, "good-note.md"),
+        "---\ntitle: Good\ntags: []\n---\nbody\n",
+      );
+      const git = simpleGit(repoDir);
+      await git.add(".mnemonic/notes");
+      await git.commit("add notes");
+
+      baseStorage = new Storage(path.join(tempDir, "vault"));
+      await baseStorage.init();
+      const attached = new AttachedStorage(
+        baseStorage,
+        baseStorage,
+        repoDir,
+        "main",
+        ".mnemonic/notes",
+      );
+
+      const evilId = memoryId("evil-note");
+      expect(await attached.readNote(evilId)).toBeNull();
+      expect(await attached.readNoteMetadata(evilId)).toBeNull();
+      expect((await attached.listNotes()).map((note) => note.id)).toEqual([memoryId("good-note")]);
+      expect((await attached.listNotesMetadata()).map((note) => note.id)).toEqual([
+        memoryId("good-note"),
+      ]);
+      await expect(fs.access(markerPath)).rejects.toThrow();
+
+      process.env.DISABLE_GIT = "true";
+    });
+
     it("readNote reads from git branch using git show", async () => {
       await initGitRepoWithCommit(repoDir, "# Init");
       delete process.env.DISABLE_GIT;
