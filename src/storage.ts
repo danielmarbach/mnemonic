@@ -509,9 +509,9 @@ export class Storage implements NoteStorage {
     const parsed = frontmatter.value;
     return {
       id,
-      title: parsed.data["title"] ?? id,
+      title: scalarToString(parsed.data["title"]) ?? id,
       content: parsed.content.trim(),
-      tags: parsed.data["tags"] ?? [],
+      tags: normalizeTags(parsed.data["tags"]),
       lifecycle: normalizeLifecycle(parsed.data["lifecycle"]),
       role: normalizeRole(parsed.data["role"]),
       importance: normalizeImportance(parsed.data["importance"]),
@@ -618,6 +618,21 @@ function normalizeMemoryVersion(value: unknown): number {
   }
 
   return 0;
+}
+
+function scalarToString(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value instanceof Date) return value.toISOString();
+  return undefined;
+}
+
+function normalizeTags(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((entry: unknown) => scalarToString(entry) ?? []);
+  }
+  const single = scalarToString(value);
+  return single === undefined ? [] : [single];
 }
 
 function normalizeLifecycle(value: unknown): NoteLifecycle {
