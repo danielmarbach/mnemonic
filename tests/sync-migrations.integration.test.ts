@@ -6,8 +6,11 @@ import path from "path";
 import {
   callLocalMcp,
   callLocalMcpResponse,
+  createPersistentMcpSession,
+  execFileAsync,
   extractRememberedId,
   initTestRepo,
+  initTestVaultRepo,
   startFakeEmbeddingServer,
   startFakeOpenAICompatibleEmbeddingServer,
   tempDirs,
@@ -23,6 +26,77 @@ import {
   SyncResultSchema,
   WhereIsResultSchema,
 } from "../src/structured-content.js";
+
+interface RemoteBackedVault {
+  vaultDir: string;
+  repoDir: string;
+  pushRemoteConfig: (config: Record<string, unknown>) => Promise<void>;
+}
+
+async function setupRemoteBackedVault(): Promise<RemoteBackedVault> {
+  const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+  const remoteDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-remote-"));
+  const otherMachineDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-other-"));
+  const repoDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-project-"));
+  tempDirs.push(vaultDir, remoteDir, otherMachineDir, repoDir);
+
+  await initTestRepo(repoDir);
+  await execFileAsync("git", ["init", "--bare", "--initial-branch=main"], { cwd: remoteDir });
+  await initTestVaultRepo(vaultDir);
+  await execFileAsync("git", ["checkout", "-B", "main"], { cwd: vaultDir });
+  await writeFile(
+    path.join(vaultDir, "config.json"),
+    JSON.stringify({ schemaVersion: "1.5" }, null, 2) + "\n",
+    "utf-8",
+  );
+  await execFileAsync("git", ["add", "config.json"], { cwd: vaultDir });
+  await execFileAsync("git", ["commit", "-m", "seed config"], { cwd: vaultDir });
+  await execFileAsync("git", ["remote", "add", "origin", remoteDir], { cwd: vaultDir });
+  await execFileAsync("git", ["push", "-u", "origin", "main"], { cwd: vaultDir });
+
+  await execFileAsync("git", ["clone", remoteDir, "."], { cwd: otherMachineDir });
+  await execFileAsync("git", ["config", "user.name", "Other Machine"], { cwd: otherMachineDir });
+  await execFileAsync("git", ["config", "user.email", "other@example.com"], {
+    cwd: otherMachineDir,
+  });
+  await execFileAsync("git", ["config", "commit.gpgsign", "false"], { cwd: otherMachineDir });
+
+  return {
+    vaultDir,
+    repoDir,
+    pushRemoteConfig: async (config) => {
+      await writeFile(
+        path.join(otherMachineDir, "config.json"),
+        JSON.stringify(config, null, 2) + "\n",
+        "utf-8",
+      );
+      await execFileAsync("git", ["commit", "-am", "config from another machine"], {
+        cwd: otherMachineDir,
+      });
+      await execFileAsync("git", ["push", "origin", "main"], { cwd: otherMachineDir });
+    },
+  };
+}
+
+const OTHER_MACHINE_POLICY_ID = "github-com-acme-other";
+
+const otherMachineConfig = {
+  schemaVersion: "1.5",
+  projectMemoryPolicies: {
+    [OTHER_MACHINE_POLICY_ID]: {
+      projectId: OTHER_MACHINE_POLICY_ID,
+      defaultScope: "global",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+  },
+};
+
+async function readConfigFile(vaultDir: string): Promise<{
+  schemaVersion?: string;
+  projectMemoryPolicies?: Record<string, unknown>;
+}> {
+  return JSON.parse(await readFile(path.join(vaultDir, "config.json"), "utf-8"));
+}
 
 describe("sync-migrations", () => {
   it("reports sync status cleanly when git syncing is disabled", async () => {
@@ -539,4 +613,91 @@ describe("sync-migrations", () => {
       await embeddingServer.close();
     }
   }, 15000);
+  it("keeps the schema version a migration wrote when a later tool call writes config", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-vault-"));
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-mcp-project-"));
+    tempDirs.push(vaultDir, repoDir);
+    await initTestVaultRepo(vaultDir);
+    await initTestRepo(repoDir);
+    await writeFile(
+      path.join(vaultDir, "config.json"),
+      JSON.stringify({ schemaVersion: "1.4" }, null, 2) + "\n",
+      "utf-8",
+    );
+    const session = await createPersistentMcpSession(vaultDir, { disableGit: false });
+
+    try {
+      await session.callTool("execute_migration", {
+        migrationName: "v0.1.5-normalize-project-ids",
+        dryRun: false,
+        backup: false,
+      });
+      expect((await readConfigFile(vaultDir)).schemaVersion).toBe("1.5");
+
+      await session.callTool("set_project_memory_policy", {
+        cwd: repoDir,
+        consolidationMode: "delete",
+      });
+
+      const config = await readConfigFile(vaultDir);
+      expect(config.schemaVersion).toBe("1.5");
+      expect(Object.keys(config.projectMemoryPolicies ?? {})).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  }, 30000);
+
+  it("keeps config pulled by the sync tool when a later tool call writes config", async () => {
+    const { vaultDir, repoDir, pushRemoteConfig } = await setupRemoteBackedVault();
+    const embeddingServer = await startFakeEmbeddingServer();
+    const session = await createPersistentMcpSession(vaultDir, {
+      disableGit: false,
+      ollamaUrl: embeddingServer.url,
+    });
+
+    try {
+      await pushRemoteConfig(otherMachineConfig);
+      await session.callTool("sync", {});
+
+      await session.callTool("set_project_memory_policy", {
+        cwd: repoDir,
+        consolidationMode: "delete",
+      });
+
+      const policies = (await readConfigFile(vaultDir)).projectMemoryPolicies ?? {};
+      expect(Object.keys(policies)).toContain(OTHER_MACHINE_POLICY_ID);
+      expect(Object.keys(policies)).toHaveLength(2);
+    } finally {
+      await session.close();
+      await embeddingServer.close();
+    }
+  }, 30000);
+
+  it("keeps config pulled by the branch-change auto-sync when a later tool call writes config", async () => {
+    const { vaultDir, repoDir, pushRemoteConfig } = await setupRemoteBackedVault();
+    const embeddingServer = await startFakeEmbeddingServer();
+    const session = await createPersistentMcpSession(vaultDir, {
+      disableGit: false,
+      ollamaUrl: embeddingServer.url,
+    });
+
+    try {
+      await session.callTool("list", { cwd: repoDir });
+      await execFileAsync("git", ["checkout", "-B", "feature/other"], { cwd: repoDir });
+      await pushRemoteConfig(otherMachineConfig);
+      await session.callTool("list", { cwd: repoDir });
+
+      await session.callTool("set_project_memory_policy", {
+        cwd: repoDir,
+        consolidationMode: "delete",
+      });
+
+      const policies = (await readConfigFile(vaultDir)).projectMemoryPolicies ?? {};
+      expect(Object.keys(policies)).toContain(OTHER_MACHINE_POLICY_ID);
+      expect(Object.keys(policies)).toHaveLength(2);
+    } finally {
+      await session.close();
+      await embeddingServer.close();
+    }
+  }, 30000);
 });

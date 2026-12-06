@@ -31,6 +31,7 @@ async function executeMigrationText(result: MigrationResult): Promise<string> {
     },
   } as unknown as McpServer;
   const ctx = {
+    configStore: { invalidateCache: () => {} },
     migrator: {
       runMigration: async () => ({
         results: new Map([["/vault", result]]),

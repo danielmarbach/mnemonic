@@ -129,11 +129,10 @@ export function registerExecuteMigrationTool(server: McpServer, ctx: ServerConte
       await ensureBranchSyncedFromModule(ctx, cwd);
 
       const migrationResult = await attempt("migration:execute", async () => {
-        const { results, vaultsProcessed } = await ctx.migrator.runMigration(migrationName, {
-          dryRun,
-          backup,
-          cwd,
-        });
+        // Migrations rewrite config.json behind the store's back.
+        const { results, vaultsProcessed } = await ctx.migrator
+          .runMigration(migrationName, { dryRun, backup, cwd })
+          .finally(() => ctx.configStore.invalidateCache());
 
         const lines: string[] = [];
         lines.push(`Migration: ${migrationName}`);
