@@ -27,6 +27,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 - Reading a note never executes code. A note whose front matter opened with `---js` or `---javascript` was evaluated as JavaScript when any tool read it, so a note pulled from a remote or an attached repository could run code as the server. Such notes are now skipped like other malformed notes.
 - A note body that starts with a `---` block is stored as written. Writing such a note moved the block into the note's frontmatter, which dropped it from the body and let its keys (`project`, `role`, `alwaysLoad`, `relatedTo`, ...) overwrite or add note metadata.
 - A note whose `title` or `tags` are not text (for example a hand-edited `title: 2024` or `tags: 5`) no longer makes `list`, `recall`, `get`, `recent_memories`, `discover_tags`, `consolidate` and `project_memory_summary` fail for the whole vault. Scalar values are read as text and anything else is ignored.
+- A file in `notes/` whose name is not a note id, such as a sync tool's `x (conflicted copy).md` or a macOS `._x.md`, is ignored. It made every listing tool fail, hid the vault from `recall`, and left `forget` with its deletion uncommitted.
 
 ## [1.0.0] - 2026-10-16
 

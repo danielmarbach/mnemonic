@@ -459,11 +459,7 @@ export class Storage implements NoteStorage {
       [] as string[],
     );
     const files = filesResult.ok ? filesResult.value : [];
-    for (const file of files) {
-      if (file.endsWith(".md")) {
-        ids.add(file.replace(/\.md$/, ""));
-      }
-    }
+    for (const id of noteIdsFromFilenames(files)) ids.add(id);
 
     if (this.stagedNotesDir) {
       const stagedDir = this.stagedNotesDir;
@@ -473,11 +469,7 @@ export class Storage implements NoteStorage {
         [] as string[],
       );
       const stagedFiles = stagedResult.ok ? stagedResult.value : [];
-      for (const file of stagedFiles) {
-        if (file.endsWith(".md")) {
-          ids.add(file.replace(/\.md$/, ""));
-        }
-      }
+      for (const id of noteIdsFromFilenames(stagedFiles)) ids.add(id);
     }
 
     for (const deletedId of this.stagedDeletedNoteIds) {
@@ -657,6 +649,13 @@ function isNoteRole(value: unknown): value is NoteRole {
 
 function isNoteImportance(value: unknown): value is NoteImportance {
   return typeof value === "string" && NOTE_IMPORTANCE_LEVELS.includes(value as NoteImportance);
+}
+
+function noteIdsFromFilenames(filenames: string[]): string[] {
+  return filenames
+    .filter((file) => file.endsWith(".md"))
+    .map((file) => file.slice(0, -".md".length))
+    .filter(isValidMemoryId);
 }
 
 function validateNoteId(id: string): void {
