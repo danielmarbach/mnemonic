@@ -13,6 +13,7 @@ import {
   ensureBranchSynced as ensureBranchSyncedFromModule,
   projectParam,
 } from "../helpers/project.js";
+import { queuedMutationWhen } from "../helpers/mutation-queue.js";
 
 export function registerListMigrationsTool(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
@@ -125,93 +126,99 @@ export function registerExecuteMigrationTool(server: McpServer, ctx: ServerConte
       }),
       outputSchema: MigrationExecuteResultSchema,
     },
-    async ({ migrationName, dryRun, backup, cwd }) => {
-      await ensureBranchSyncedFromModule(ctx, cwd);
+    queuedMutationWhen(
+      ({ dryRun }) => !dryRun,
+      async ({ migrationName, dryRun, backup, cwd }) => {
+        await ensureBranchSyncedFromModule(ctx, cwd);
 
-      const migrationResult = await attempt("migration:execute", async () => {
-        // Migrations rewrite config.json behind the store's back.
-        const { results, vaultsProcessed } = await ctx.migrator
-          .runMigration(migrationName, { dryRun, backup, cwd })
-          .finally(() => ctx.configStore.invalidateCache());
+        const migrationResult = await attempt("migration:execute", async () => {
+          // Migrations rewrite config.json behind the store's back.
+          const { results, vaultsProcessed } = await ctx.migrator
+            .runMigration(migrationName, { dryRun, backup, cwd })
+            .finally(() => ctx.configStore.invalidateCache());
 
-        const lines: string[] = [];
-        lines.push(`Migration: ${migrationName}`);
-        lines.push(`Mode: ${dryRun ? "DRY-RUN" : "EXECUTE"}`);
-        lines.push(`Vaults processed: ${vaultsProcessed}`);
-        lines.push("");
-
-        const vaultResults: Array<{
-          path: string;
-          notesProcessed: number;
-          notesModified: number;
-          errors: Array<{ noteId: string; error: string }>;
-          warnings: string[];
-        }> = [];
-        for (const [vaultPath, result] of results) {
-          lines.push(`Vault: ${vaultPath}`);
-          lines.push(`  Notes processed: ${result.notesProcessed}`);
-          lines.push(`  Notes modified: ${result.notesModified}`);
-          if (result.configModified) {
-            lines.push("  Config modified: yes");
-          }
-
-          const vaultResultErrors: Array<{ noteId: string; error: string }> = [];
-          const vaultResultWarnings: string[] = [];
-
-          if (result.errors.length > 0) {
-            lines.push(`  Errors: ${result.errors.length}`);
-            result.errors.forEach((e) => lines.push(`    - ${e.noteId}: ${e.error}`));
-            vaultResultErrors.push(
-              ...result.errors.map((e) => ({ noteId: e.noteId, error: e.error })),
-            );
-          }
-
-          if (result.warnings.length > 0) {
-            lines.push(`  Warnings: ${result.warnings.length}`);
-            result.warnings.forEach((w) => lines.push(`    - ${w}`));
-            vaultResultWarnings.push(...result.warnings);
-          }
-
-          vaultResults.push({
-            path: vaultPath,
-            notesProcessed: result.notesProcessed,
-            notesModified: result.notesModified,
-            errors: vaultResultErrors,
-            warnings: vaultResultWarnings,
-          });
+          const lines: string[] = [];
+          lines.push(`Migration: ${migrationName}`);
+          lines.push(`Mode: ${dryRun ? "DRY-RUN" : "EXECUTE"}`);
+          lines.push(`Vaults processed: ${vaultsProcessed}`);
           lines.push("");
+
+          const vaultResults: Array<{
+            path: string;
+            notesProcessed: number;
+            notesModified: number;
+            errors: Array<{ noteId: string; error: string }>;
+            warnings: string[];
+          }> = [];
+          for (const [vaultPath, result] of results) {
+            lines.push(`Vault: ${vaultPath}`);
+            lines.push(`  Notes processed: ${result.notesProcessed}`);
+            lines.push(`  Notes modified: ${result.notesModified}`);
+            if (result.configModified) {
+              lines.push("  Config modified: yes");
+            }
+
+            const vaultResultErrors: Array<{ noteId: string; error: string }> = [];
+            const vaultResultWarnings: string[] = [];
+
+            if (result.errors.length > 0) {
+              lines.push(`  Errors: ${result.errors.length}`);
+              result.errors.forEach((e) => lines.push(`    - ${e.noteId}: ${e.error}`));
+              vaultResultErrors.push(
+                ...result.errors.map((e) => ({ noteId: e.noteId, error: e.error })),
+              );
+            }
+
+            if (result.warnings.length > 0) {
+              lines.push(`  Warnings: ${result.warnings.length}`);
+              result.warnings.forEach((w) => lines.push(`    - ${w}`));
+              vaultResultWarnings.push(...result.warnings);
+            }
+
+            vaultResults.push({
+              path: vaultPath,
+              notesProcessed: result.notesProcessed,
+              notesModified: result.notesModified,
+              errors: vaultResultErrors,
+              warnings: vaultResultWarnings,
+            });
+            lines.push("");
+          }
+
+          if (!dryRun) {
+            lines.push(
+              "Migration executed. Modified vaults were auto-committed and pushed when git was available.",
+            );
+          } else {
+            lines.push("✓ Dry-run completed - no changes made");
+          }
+
+          const structuredContent: MigrationExecuteResult = {
+            action: "migration_executed",
+            migration: migrationName,
+            dryRun,
+            vaultsProcessed,
+            vaultResults,
+          };
+
+          return {
+            content: [{ type: "text" as const, text: lines.join("\n") }],
+            structuredContent,
+          };
+        });
+
+        if (!migrationResult.ok) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: `Migration failed: ${getErrorMessage(migrationResult.error)}`,
+              },
+            ],
+          };
         }
-
-        if (!dryRun) {
-          lines.push(
-            "Migration executed. Modified vaults were auto-committed and pushed when git was available.",
-          );
-        } else {
-          lines.push("✓ Dry-run completed - no changes made");
-        }
-
-        const structuredContent: MigrationExecuteResult = {
-          action: "migration_executed",
-          migration: migrationName,
-          dryRun,
-          vaultsProcessed,
-          vaultResults,
-        };
-
-        return { content: [{ type: "text" as const, text: lines.join("\n") }], structuredContent };
-      });
-
-      if (!migrationResult.ok) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Migration failed: ${getErrorMessage(migrationResult.error)}`,
-            },
-          ],
-        };
-      }
-      return migrationResult.value;
-    },
+        return migrationResult.value;
+      },
+    ),
   );
 }
