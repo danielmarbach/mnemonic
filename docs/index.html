@@ -1,1343 +1,224 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic: AI memory that lives in your repo</title>
-  <meta name="description" content="A local MCP memory server backed by plain markdown, synced via git. Project-scoped hybrid recall finds concepts, exact identifiers, and connected context. No database required." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    :root {
-      --bg:          #07070f;
-      --bg-surface:  #0d0d1a;
-      --bg-card:     rgba(13,13,26,0.92);
-      --border:      rgba(255,255,255,0.07);
-      --border-glow: rgba(74,222,128,0.3);
-      --text:        #e2e8f0;
-      --text-muted:  #64748b;
-      --text-dim:    #94a3b8;
-      --primary:     #4ade80;
-      --primary-lt:  #86efac;
-      --cyan:        #06b6d4;
-      --cyan-lt:     #67e8f9;
-      --green:       #10b981;
-      --radius:      12px;
-      --radius-sm:   8px;
-    }
-
-    html {
-      scroll-behavior: smooth;
-      /* Fluid base: 15px on mobile → 18px on wide screens.
-         All rem values scale proportionally — no other changes needed. */
-      font-size: clamp(15px, 0.625vw + 12px, 18px);
-    }
-
-    body {
-      font-family: 'Inter', system-ui, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.6;
-      min-height: 100vh;
-      overflow-x: hidden;
-    }
-
-    /* ── Noise texture overlay ── */
-    body::before {
-      content: '';
-      position: fixed;
-      inset: 0;
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='300' height='300' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
-      pointer-events: none;
-      z-index: 0;
-      opacity: 0.6;
-    }
-
-    /* ── Ambient gradient blobs ── */
-    .bg-blob {
-      position: fixed;
-      border-radius: 50%;
-      filter: blur(120px);
-      pointer-events: none;
-      z-index: 0;
-    }
-    .bg-blob-1 {
-      width: 600px; height: 600px;
-      background: radial-gradient(circle, rgba(74,222,128,0.1) 0%, transparent 70%);
-      top: -200px; left: -200px;
-    }
-    .bg-blob-2 {
-      width: 500px; height: 500px;
-      background: radial-gradient(circle, rgba(6,182,212,0.08) 0%, transparent 70%);
-      bottom: 200px; right: -150px;
-    }
-    .bg-blob-3 {
-      width: 400px; height: 400px;
-      background: radial-gradient(circle, rgba(74,222,128,0.05) 0%, transparent 70%);
-      top: 60%; left: 40%;
-    }
-
-    /* ── Layout ── */
-    .container {
-      position: relative;
-      z-index: 1;
-      max-width: 1100px;
-      margin: 0 auto;
-      padding: 0 24px;
-    }
-
-    section { padding: 96px 0; position: relative; overflow: hidden; }
-
-    /* ── Section background art ── */
-    .section-art {
-      position: absolute;
-      right: 0;
-      top: 50%;
-      transform: translateY(-50%);
-      pointer-events: none;
-      user-select: none;
-      z-index: 0;
-      opacity: 0.18;
-    }
-
-    /* ── Nav ── */
-    nav {
-      position: sticky;
-      top: 0;
-      z-index: 100;
-      background: rgba(7,7,15,0.7);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border-bottom: 1px solid var(--border);
-    }
-
-    nav .container {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding-top: 16px;
-      padding-bottom: 16px;
-    }
-
-    .nav-logo {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 1rem;
-      font-weight: 500;
-      color: var(--text);
-      text-decoration: none;
-      letter-spacing: -0.02em;
-    }
-
-    .nav-logo span {
-      color: var(--primary-lt);
-    }
-
-    .nav-links {
-      display: flex;
-      gap: 32px;
-      list-style: none;
-      align-items: center;
-    }
-
-    .nav-links a {
-      color: var(--text-muted);
-      text-decoration: none;
-      font-size: 0.875rem;
-      transition: color 0.2s;
-    }
-
-    .nav-links a:hover { color: var(--text); }
-
-    .nav-cta {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 16px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border);
-      background: var(--bg-card);
-      color: var(--text) !important;
-      font-size: 0.875rem;
-      text-decoration: none;
-      transition: border-color 0.2s, background 0.2s;
-    }
-
-    .nav-cta:hover {
-      border-color: var(--border-glow);
-      background: rgba(74,222,128,0.07) !important;
-      color: var(--text) !important;
-    }
-
-    /* ── Hero ── */
-    .hero {
-      padding: 120px 0 80px;
-      text-align: center;
-    }
-
-    .hero-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 14px;
-      border-radius: 999px;
-      border: 1px solid rgba(74,222,128,0.25);
-      background: rgba(74,222,128,0.07);
-      font-size: 0.8rem;
-      color: var(--primary-lt);
-      margin-bottom: 32px;
-      font-family: 'JetBrains Mono', monospace;
-    }
-
-    .hero-badge::before {
-      content: '';
-      width: 6px; height: 6px;
-      border-radius: 50%;
-      background: var(--primary-lt);
-      box-shadow: 0 0 6px var(--primary-lt);
-      animation: pulse 2s ease-in-out infinite;
-    }
-
-    @keyframes pulse {
-      0%, 100% { opacity: 1; }
-      50%       { opacity: 0.4; }
-    }
-
-    .hero h1 {
-      font-size: clamp(2.8rem, 6vw, 5rem);
-      font-weight: 700;
-      letter-spacing: -0.04em;
-      line-height: 1.05;
-      margin-bottom: 24px;
-    }
-
-    .hero h1 .brand {
-      font-family: 'JetBrains Mono', monospace;
-      background: linear-gradient(135deg, #4ade80 0%, #86efac 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      background-clip: text;
-    }
-
-    .hero-sub {
-      font-size: clamp(1rem, 2vw, 1.2rem);
-      color: var(--text-dim);
-      max-width: 560px;
-      margin: 0 auto 48px;
-      line-height: 1.7;
-    }
-
-    .hero-actions {
-      display: flex;
-      gap: 16px;
-      justify-content: center;
-      flex-wrap: wrap;
-    }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 12px 24px;
-      border-radius: var(--radius-sm);
-      font-size: 0.9rem;
-      font-weight: 500;
-      text-decoration: none;
-      transition: all 0.2s;
-      cursor: pointer;
-    }
-
-    .btn-primary {
-      background: var(--primary);
-      color: #0a1a0f;
-      border: 1px solid transparent;
-    }
-
-    .btn-primary:hover {
-      background: #22c55e;
-      transform: translateY(-1px);
-      box-shadow: 0 8px 24px rgba(74,222,128,0.3);
-    }
-
-    .btn-ghost {
-      background: var(--bg-card);
-      color: var(--text);
-      border: 1px solid var(--border);
-    }
-
-    .btn-ghost:hover {
-      border-color: rgba(255,255,255,0.15);
-      background: rgba(255,255,255,0.05);
-      transform: translateY(-1px);
-    }
-
-    /* ── Terminal block ── */
-    .hero-terminal {
-      margin-top: 64px;
-      background: rgba(13,13,26,0.97);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      overflow: hidden;
-      text-align: left;
-      max-width: 780px;
-      margin-left: auto;
-      margin-right: auto;
-      box-shadow: 0 32px 64px rgba(0,0,0,0.5), 0 0 0 1px rgba(74,222,128,0.08);
-    }
-
-    .terminal-bar {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border);
-      background: rgba(255,255,255,0.02);
-    }
-
-    .terminal-dot {
-      width: 10px; height: 10px;
-      border-radius: 50%;
-    }
-    .terminal-dot.red    { background: #ef4444; }
-    .terminal-dot.yellow { background: #eab308; }
-    .terminal-dot.green  { background: #22c55e; }
-
-    .terminal-title {
-      flex: 1;
-      text-align: center;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.75rem;
-      color: var(--text-muted);
-    }
-
-    .terminal-body {
-      padding: 24px 28px;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.82rem;
-      line-height: 1.8;
-    }
-
-    .t-prompt { color: var(--primary-lt); }
-    .t-cmd    { color: var(--text); }
-    .t-cmt    { color: var(--text-muted); }
-    .t-ok     { color: var(--green); }
-    .t-key    { color: var(--cyan-lt); }
-    .t-val    { color: var(--primary-lt); }
-    .t-line   { display: block; }
-
-    /* ── Section labels ── */
-    .section-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 0.75rem;
-      font-weight: 600;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-      color: var(--primary-lt);
-      margin-bottom: 16px;
-    }
-
-    .section-label::before {
-      content: '';
-      width: 20px; height: 1px;
-      background: var(--primary-lt);
-    }
-
-    .section-title {
-      font-size: clamp(1.8rem, 3.5vw, 2.6rem);
-      font-weight: 700;
-      letter-spacing: -0.03em;
-      line-height: 1.15;
-      margin-bottom: 16px;
-    }
-
-    .section-desc {
-      font-size: 1rem;
-      color: var(--text-dim);
-      max-width: 560px;
-      line-height: 1.7;
-    }
-
-    /* ── Feature grid ── */
-    .features-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-      gap: 20px;
-      margin-top: 56px;
-    }
-
-    .feature-card {
-      padding: 28px;
-      border-radius: var(--radius);
-      border: 1px solid var(--border);
-      background: var(--bg-card);
-      transition: border-color 0.3s, transform 0.3s, box-shadow 0.3s;
-      position: relative;
-      overflow: hidden;
-    }
-
-    .feature-card::before {
-      content: '';
-      position: absolute;
-      top: 0; left: 0; right: 0;
-      height: 1px;
-      background: linear-gradient(90deg, transparent, rgba(74,222,128,0.35), transparent);
-      opacity: 0;
-      transition: opacity 0.3s;
-    }
-
-    .feature-card:hover {
-      border-color: rgba(74,222,128,0.25);
-      transform: translateY(-2px);
-      box-shadow: 0 16px 40px rgba(0,0,0,0.3);
-    }
-
-    .feature-card:hover::before { opacity: 1; }
-
-    .feature-icon {
-      font-size: 1.4rem;
-      margin-bottom: 16px;
-      display: block;
-    }
-
-    .feature-card h3 {
-      font-size: 1rem;
-      font-weight: 600;
-      margin-bottom: 8px;
-      color: var(--text);
-    }
-
-    .feature-card p {
-      font-size: 0.875rem;
-      color: var(--text-dim);
-      line-height: 1.65;
-    }
-
-    /* ── How it works ── */
-    .how-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 40px;
-      margin-top: 56px;
-      align-items: start;
-    }
-
-    @media (max-width: 768px) { .how-grid { grid-template-columns: 1fr; } }
-
-    .vault-card {
-      padding: 28px;
-      border-radius: var(--radius);
-      border: 1px solid var(--border);
-      background: var(--bg-card);
-    }
-
-    .vault-card-header {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin-bottom: 20px;
-    }
-
-    .vault-pill {
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.72rem;
-      font-weight: 500;
-    }
-
-    .vault-pill.main    { background: rgba(74,222,128,0.12); color: var(--primary-lt); }
-    .vault-pill.project { background: rgba(6,182,212,0.12);  color: var(--cyan-lt); }
-    .vault-pill.source  { background: rgba(251,191,36,0.14); color: #fbbf24; }
-
-    .vault-card h3 {
-      font-size: 1rem;
-      font-weight: 600;
-    }
-
-    .vault-card p {
-      font-size: 0.875rem;
-      color: var(--text-dim);
-      margin-bottom: 16px;
-      line-height: 1.65;
-    }
-
-    .file-tree {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.78rem;
-      line-height: 1.9;
-      padding: 16px;
-      background: rgba(0,0,0,0.3);
-      border-radius: var(--radius-sm);
-      border: 1px solid rgba(255,255,255,0.05);
-      color: var(--text-dim);
-    }
-
-    .file-tree .dir  { color: var(--primary-lt); }
-    .file-tree .file { color: var(--text-dim); }
-    .file-tree .note { color: var(--cyan-lt); }
-    .file-tree .gray { color: #374151; }
-
-    /* ── Recall diagram ── */
-    .recall-flow {
-      margin-top: 56px;
-      padding: 40px;
-      border-radius: var(--radius);
-      border: 1px solid var(--border);
-      background: var(--bg-card);
-    }
-
-    .recall-flow h3 {
-      font-size: 1rem;
-      font-weight: 600;
-      margin-bottom: 24px;
-      color: var(--text-dim);
-    }
-
-    .flow-steps {
-      display: flex;
-      align-items: center;
-      gap: 0;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-
-    .flow-step {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .flow-step-box {
-      padding: 10px 16px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border);
-      background: rgba(0,0,0,0.3);
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.78rem;
-      white-space: nowrap;
-      text-align: center;
-    }
-
-    .flow-step-label {
-      font-size: 0.7rem;
-      color: var(--text-muted);
-      text-align: center;
-    }
-
-    .flow-arrow {
-      color: var(--text-muted);
-      font-size: 1rem;
-      margin-bottom: 20px;
-    }
-
-    .boost-badge {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: rgba(16,185,129,0.12);
-      color: var(--green);
-      font-size: 0.7rem;
-      font-family: 'JetBrains Mono', monospace;
-    }
-
-    /* ── Tools table ── */
-    .tools-section { background: var(--bg-surface); }
-
-    .tools-categories {
-      margin-top: 48px;
-      display: flex;
-      flex-direction: column;
-      gap: 36px;
-    }
-
-    .tool-category-header {
-      font-size: 0.68rem;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.1em;
-      color: var(--text-muted);
-      margin-bottom: 12px;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .tool-category-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-      gap: 10px;
-    }
-
-    .tool-card {
-      position: relative;
-      padding: 14px 16px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border);
-      background: var(--bg-card);
-      transition: border-color 0.2s, background 0.2s;
-      cursor: default;
-    }
-
-    .tool-card:hover {
-      border-color: rgba(74,222,128,0.25);
-      background: rgba(74,222,128,0.05);
-    }
-
-    .tool-card-name {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.78rem;
-      color: var(--cyan-lt);
-      margin-bottom: 5px;
-    }
-
-    .tool-card-purpose {
-      font-size: 0.8rem;
-      color: var(--text-dim);
-      line-height: 1.45;
-    }
-
-    /* Tooltip on hover */
-    .tool-card[data-tip]::after {
-      content: attr(data-tip);
-      position: absolute;
-      bottom: calc(100% + 10px);
-      left: 50%;
-      transform: translateX(-50%) scale(0.96);
-      background: rgba(13,13,26,0.98);
-      border: 1px solid rgba(74,222,128,0.25);
-      color: var(--text-dim);
-      font-size: 0.74rem;
-      line-height: 1.6;
-      padding: 10px 14px;
-      border-radius: 8px;
-      width: 260px;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 0.16s ease, transform 0.16s ease;
-      z-index: 200;
-      box-shadow: 0 8px 32px rgba(0,0,0,0.5);
-      text-align: left;
-    }
-
-    .tool-card[data-tip]:hover::after {
-      opacity: 1;
-      transform: translateX(-50%) scale(1);
-    }
-
-    /* ── Quick start ── */
-    .code-block {
-      position: relative;
-      border-radius: var(--radius);
-      border: 1px solid var(--border);
-      background: rgba(0,0,0,0.4);
-      overflow: hidden;
-      margin-bottom: 20px;
-    }
-
-    .code-block-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 16px;
-      border-bottom: 1px solid var(--border);
-      background: rgba(255,255,255,0.02);
-    }
-
-    .code-label {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.72rem;
-      color: var(--text-muted);
-    }
-
-    .copy-btn {
-      background: none;
-      border: 1px solid var(--border);
-      color: var(--text-muted);
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.7rem;
-      padding: 3px 10px;
-      border-radius: 4px;
-      cursor: pointer;
-      transition: all 0.2s;
-    }
-
-    .copy-btn:hover {
-      border-color: rgba(255,255,255,0.2);
-      color: var(--text);
-    }
-
-    .copy-btn.copied {
-      border-color: var(--green);
-      color: var(--green);
-    }
-
-    pre {
-      padding: 20px 24px;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.82rem;
-      line-height: 1.7;
-      overflow-x: auto;
-      color: var(--text-dim);
-    }
-
-    pre .cmd  { color: var(--text); }
-    pre .cmt  { color: #374151; }
-    pre .key  { color: var(--primary-lt); }
-    pre .str  { color: var(--cyan-lt); }
-    pre .num  { color: var(--green); }
-
-    /* ── Quickstart two-col ── */
-    .quickstart-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 32px;
-      margin-top: 48px;
-    }
-
-    @media (max-width: 768px) { .quickstart-grid { grid-template-columns: 1fr; } }
-
-    .qs-col h3 {
-      font-size: 0.875rem;
-      font-weight: 600;
-      color: var(--text-dim);
-      margin-bottom: 16px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .qs-col > * + h3 {
-      margin-top: 40px;
-    }
-
-    .install-or {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin: 20px 0;
-      color: var(--text-muted);
-      font-size: 0.75rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-    }
-    .install-or::before,
-    .install-or::after {
-      content: '';
-      flex: 1;
-      height: 1px;
-      background: var(--border);
-    }
-
-    /* ── Config table ── */
-    .config-table-wrap {
-      margin-top: 48px;
-      border-radius: var(--radius);
-      border: 1px solid var(--border);
-      overflow: hidden;
-    }
-
-    .config-table {
-      width: 100%;
-      border-collapse: collapse;
-    }
-
-    .config-table th {
-      padding: 12px 20px;
-      text-align: left;
-      font-size: 0.75rem;
-      font-weight: 600;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--text-muted);
-      background: rgba(255,255,255,0.02);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .config-table td {
-      padding: 14px 20px;
-      font-size: 0.85rem;
-      border-bottom: 1px solid rgba(255,255,255,0.04);
-      vertical-align: top;
-    }
-
-    .config-table tr:last-child td { border-bottom: none; }
-
-    .config-table tr:hover td { background: rgba(255,255,255,0.015); }
-
-    .config-table code {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.8rem;
-      color: var(--cyan-lt);
-      background: rgba(6,182,212,0.08);
-      padding: 2px 6px;
-      border-radius: 4px;
-    }
-
-    .config-table .default {
-      color: var(--primary-lt);
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.8rem;
-    }
-
-    /* ── Agent snippet ── */
-    .agent-snippet {
-      margin-top: 80px;
-      padding: 40px;
-      border-radius: var(--radius);
-      border: 1px solid rgba(6,182,212,0.2);
-      background: rgba(6,25,35,0.96);
-      position: relative;
-      overflow: hidden;
-    }
-
-    .agent-snippet::before {
-      content: '';
-      position: absolute;
-      top: 0; left: 0; right: 0;
-      height: 1px;
-      background: linear-gradient(90deg, transparent, rgba(6,182,212,0.5), transparent);
-    }
-
-    .agent-snippet h3 {
-      font-size: 1rem;
-      font-weight: 600;
-      margin-bottom: 8px;
-    }
-
-    .agent-snippet p {
-      font-size: 0.875rem;
-      color: var(--text-dim);
-      margin-bottom: 20px;
-      line-height: 1.65;
-    }
-
-    /* ── Footer ── */
-    footer {
-      border-top: 1px solid var(--border);
-      padding: 40px 0;
-      position: relative;
-      z-index: 1;
-    }
-
-    .footer-inner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 16px;
-    }
-
-    .footer-brand {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.875rem;
-      color: var(--text-muted);
-    }
-
-    .footer-brand strong {
-      color: var(--primary-lt);
-    }
-
-    .footer-links {
-      display: flex;
-      gap: 24px;
-      list-style: none;
-    }
-
-    .footer-links a {
-      color: var(--text-muted);
-      text-decoration: none;
-      font-size: 0.8rem;
-      transition: color 0.2s;
-    }
-
-    .footer-links a:hover { color: var(--text); }
-
-    /* ── Divider ── */
-    .divider {
-      width: 100%;
-      height: 1px;
-      background: linear-gradient(90deg, transparent, var(--border), transparent);
-      margin: 0;
-    }
-
-    /* ── Animations ── */
-    .fade-up {
-      opacity: 0;
-      transform: translateY(24px);
-      transition: opacity 0.6s ease, transform 0.6s ease;
-    }
-
-    .fade-up.visible {
-      opacity: 1;
-      transform: translateY(0);
-    }
-
-    /* ── Responsive nav ── */
-    @media (max-width: 640px) {
-      .nav-links li:not(:last-child) { display: none; }
-      .hero h1 { font-size: 2.4rem; }
-    }
-
-    /* ── Dogfooding ── */
-    .dogfood-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(440px, 1fr));
-      gap: 20px;
-      margin-top: 56px;
-    }
-
-    @media (max-width: 960px) { .dogfood-grid { grid-template-columns: 1fr; } }
-
-    .dogfood-card {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      padding: 24px;
-      border-radius: var(--radius);
-      border: 1px solid var(--border);
-      background: var(--bg-card);
-      transition: border-color 0.3s, box-shadow 0.3s;
-    }
-
-    .dogfood-card:hover {
-      border-color: rgba(74,222,128,0.2);
-      box-shadow: 0 12px 32px rgba(0,0,0,0.25);
-    }
-
-    .dogfood-card-top {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    .dogfood-meta {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .dogfood-tag {
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 0.7rem;
-      font-family: 'JetBrains Mono', monospace;
-      background: rgba(74,222,128,0.08);
-      color: var(--primary-lt);
-      border: 1px solid rgba(74,222,128,0.18);
-    }
-
-    .dogfood-id {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.65rem;
-      color: #374151;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      overflow: hidden;
-      max-width: 240px;
-      flex-shrink: 0;
-      padding-top: 3px;
-    }
-
-    .dogfood-title {
-      font-size: 0.95rem;
-      font-weight: 600;
-      color: var(--text);
-      line-height: 1.4;
-    }
-
-    .dogfood-body {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      flex: 1;
-    }
-
-    .dogfood-body p {
-      font-size: 0.82rem;
-      color: var(--text-dim);
-      line-height: 1.65;
-    }
-
-    .dogfood-body code {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.78em;
-      color: var(--cyan-lt);
-      background: rgba(6,182,212,0.08);
-      padding: 1px 5px;
-      border-radius: 3px;
-    }
-
-    .dogfood-note {
-      font-style: italic;
-      color: var(--text-muted) !important;
-      padding: 8px 12px;
-      border-left: 2px solid rgba(74,222,128,0.25);
-      background: rgba(74,222,128,0.04);
-      border-radius: 0 4px 4px 0;
-    }
-
-    .dogfood-footer {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding-top: 12px;
-      border-top: 1px solid rgba(255,255,255,0.04);
-      font-size: 0.72rem;
-      color: var(--text-muted);
-      font-family: 'JetBrains Mono', monospace;
-    }
-
-    .dogfood-rel { color: #374151; }
-
-    .dogfood-cta {
-      margin-top: 48px;
-      padding: 32px 40px;
-      border-radius: var(--radius);
-      border: 1px solid rgba(255,255,255,0.06);
-      background: rgba(255,255,255,0.015);
-      text-align: center;
-    }
-
-    .dogfood-cta p {
-      font-size: 0.9rem;
-      color: var(--text-dim);
-      line-height: 1.7;
-      max-width: 600px;
-      margin: 0 auto;
-    }
-
-    .dogfood-cta code {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.85em;
-      color: var(--cyan-lt);
-      background: rgba(6,182,212,0.08);
-      padding: 2px 6px;
-      border-radius: 3px;
-    }
-
-    /* ── Comparison table ── */
-    .compare-table-wrap {
-      margin-top: 48px;
-      overflow-x: auto;
-      border-radius: var(--radius);
-      border: 1px solid var(--border);
-    }
-
-    .compare-table {
-      width: 100%;
-      min-width: 580px;
-      border-collapse: collapse;
-    }
-
-    .compare-table th {
-      padding: 12px 20px;
-      text-align: left;
-      font-size: 0.72rem;
-      font-weight: 600;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--text-muted);
-      background: rgba(255,255,255,0.02);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .compare-table td {
-      padding: 14px 20px;
-      font-size: 0.82rem;
-      border-bottom: 1px solid rgba(255,255,255,0.04);
-      vertical-align: top;
-      line-height: 1.55;
-    }
-
-    .compare-table tr:last-child td { border-bottom: none; }
-
-    .compare-table tr:hover td { background: rgba(255,255,255,0.02); }
-
-    .compare-table .tool-name {
-      font-family: 'JetBrains Mono', monospace;
-      font-weight: 500;
-      color: var(--primary-lt);
-      white-space: nowrap;
-    }
-
-    .compare-table code {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 0.78rem;
-      color: var(--cyan-lt);
-      background: rgba(6,182,212,0.08);
-      padding: 2px 6px;
-      border-radius: 4px;
-    }
-
-    .compare-footnote {
-      margin-top: 16px;
-      font-size: 0.78rem;
-      color: var(--text-muted);
-    }
-
-    .compare-footnote a {
-      color: var(--cyan-lt);
-      text-decoration: none;
-    }
-
-    .compare-footnote a:hover { text-decoration: underline; }
-
-    /* ── Scrollbar ── */
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: var(--bg); }
-    ::-webkit-scrollbar-thumb { background: #1e1e2e; border-radius: 3px; }
-    ::-webkit-scrollbar-thumb:hover { background: #2d2d42; }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090c10">
+  <title>mnemonic — AI memory that lives in your repo</title>
+  <meta name="description" content="Give your AI assistant project memory across sessions. mnemonic is a local MCP server that stores notes as Markdown in git.">
+  <link rel="stylesheet" href="assets/homepage.css">
+  <script src="assets/homepage.js" defer></script>
 </head>
-<body>
-
-<div class="bg-blob bg-blob-1"></div>
-<div class="bg-blob bg-blob-2"></div>
-<div class="bg-blob bg-blob-3"></div>
-
-<!-- ── Navigation ── -->
-<nav>
-  <div class="container">
-    <a href="#" class="nav-logo">mn<span>emo</span>nic</a>
-    <ul class="nav-links">
-      <li><a href="#how">How it works</a></li>
-      <li><a href="#tools">Tools</a></li>
-      <li><a href="#setup">Setup</a></li>
-      <li><a href="#cli">CLI</a></li>
-      <li><a href="#dogfooding">Dogfooding</a></li>
-      <li>
-        <a href="https://github.com/danielmarbach/mnemonic" class="nav-cta" target="_blank" rel="noopener">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.477 2 2 6.477 2 12c0 4.42 2.865 8.17 6.839 9.49.5.092.682-.217.682-.482 0-.237-.008-.866-.013-1.7-2.782.603-3.369-1.34-3.369-1.34-.454-1.156-1.11-1.463-1.11-1.463-.908-.62.069-.608.069-.608 1.003.07 1.531 1.03 1.531 1.03.892 1.529 2.341 1.087 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.11-4.555-4.943 0-1.091.39-1.984 1.029-2.683-.103-.253-.446-1.27.098-2.647 0 0 .84-.269 2.75 1.025A9.578 9.578 0 0112 6.836c.85.004 1.705.114 2.504.336 1.909-1.294 2.747-1.025 2.747-1.025.546 1.377.203 2.394.1 2.647.64.699 1.028 1.592 1.028 2.683 0 3.842-2.339 4.687-4.566 4.935.359.309.678.919.678 1.852 0 1.336-.012 2.415-.012 2.741 0 .267.18.579.688.481C19.138 20.165 22 16.418 22 12c0-5.523-4.477-10-10-10z"/></svg>
-          GitHub
-        </a>
-      </li>
-    </ul>
-  </div>
-</nav>
-
-<!-- ── Hero ── -->
-<section class="hero">
-  <svg class="section-art" width="480" height="480" viewBox="0 0 480 480" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <!-- Spoke edges from center -->
-    <line x1="240" y1="240" x2="95" y2="125" stroke="#4ade80" stroke-width="1"/>
-    <line x1="240" y1="240" x2="375" y2="110" stroke="#4ade80" stroke-width="1"/>
-    <line x1="240" y1="240" x2="430" y2="248" stroke="#4ade80" stroke-width="1"/>
-    <line x1="240" y1="240" x2="368" y2="375" stroke="#06b6d4" stroke-width="1"/>
-    <line x1="240" y1="240" x2="105" y2="368" stroke="#06b6d4" stroke-width="1"/>
-    <line x1="240" y1="240" x2="52" y2="238" stroke="#4ade80" stroke-width="1"/>
-    <!-- Ring connections -->
-    <line x1="95" y1="125" x2="375" y2="110" stroke="#4ade80" stroke-width="0.6"/>
-    <line x1="375" y1="110" x2="430" y2="248" stroke="#4ade80" stroke-width="0.6"/>
-    <line x1="430" y1="248" x2="368" y2="375" stroke="#06b6d4" stroke-width="0.6"/>
-    <line x1="368" y1="375" x2="105" y2="368" stroke="#06b6d4" stroke-width="0.6"/>
-    <line x1="105" y1="368" x2="52" y2="238" stroke="#4ade80" stroke-width="0.6"/>
-    <line x1="52" y1="238" x2="95" y2="125" stroke="#4ade80" stroke-width="0.6"/>
-    <!-- Outer satellite edges -->
-    <line x1="95" y1="125" x2="52" y2="68" stroke="#4ade80" stroke-width="0.6"/>
-    <line x1="375" y1="110" x2="430" y2="52" stroke="#4ade80" stroke-width="0.6"/>
-    <line x1="430" y1="248" x2="478" y2="228" stroke="#4ade80" stroke-width="0.6"/>
-    <line x1="368" y1="375" x2="422" y2="440" stroke="#06b6d4" stroke-width="0.6"/>
-    <line x1="105" y1="368" x2="48" y2="432" stroke="#06b6d4" stroke-width="0.6"/>
-    <line x1="52" y1="238" x2="12" y2="196" stroke="#4ade80" stroke-width="0.6"/>
-    <!-- Primary nodes -->
-    <circle cx="240" cy="240" r="10" stroke="#4ade80" stroke-width="1.5"/>
-    <circle cx="95" cy="125" r="7" stroke="#4ade80" stroke-width="1.5"/>
-    <circle cx="375" cy="110" r="7" stroke="#4ade80" stroke-width="1.5"/>
-    <circle cx="430" cy="248" r="6" stroke="#4ade80" stroke-width="1.5"/>
-    <circle cx="368" cy="375" r="7" stroke="#06b6d4" stroke-width="1.5"/>
-    <circle cx="105" cy="368" r="7" stroke="#06b6d4" stroke-width="1.5"/>
-    <circle cx="52" cy="238" r="6" stroke="#4ade80" stroke-width="1.5"/>
-    <!-- Satellite nodes -->
-    <circle cx="52" cy="68" r="4" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="430" cy="52" r="4" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="478" cy="228" r="3" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="422" cy="440" r="4" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="48" cy="432" r="4" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="12" cy="196" r="3" stroke="#4ade80" stroke-width="1"/>
-    <!-- Pulse rings on center -->
-    <circle cx="240" cy="240" r="25" stroke="#4ade80" stroke-width="0.5" stroke-dasharray="4 6"/>
-    <circle cx="240" cy="240" r="50" stroke="#4ade80" stroke-width="0.3" stroke-dasharray="2 8"/>
-  </svg>
-  <div class="container">
-    <div class="hero-badge">MCP memory server</div>
-
-    <h1>
-      Your AI assistant<br />
-      <span class="brand">remembers</span> your projects.
-    </h1>
-
-    <p class="hero-sub">
-      mnemonic is a local MCP server that stores memories as plain markdown in git.
-      Project-scoped hybrid recall finds concepts, exact names, identifiers, and connected context. No database. No always-on service.
-    </p>
-
-    <div class="hero-actions">
-      <a href="#setup" class="btn btn-primary">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-        Get started
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="wrap mast">
+      <a class="brand" href="#top" aria-label="mnemonic home">
+        <svg aria-hidden="true" viewBox="0 0 32 28" width="32" height="28" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 22V9a6.5 6.5 0 0 1 13 0v10a3.25 3.25 0 0 1-6.5 0v-6a6.5 6.5 0 0 1 13 0v6a3.25 3.25 0 0 1-6.5 0V9a6.5 6.5 0 0 1 13 0v13"/>
+        </svg>
+        <span>mn<b>emo</b>nic</span>
       </a>
-      <a href="https://github.com/danielmarbach/mnemonic" class="btn btn-ghost" target="_blank" rel="noopener">
+      <nav id="navigation" aria-label="Main">
+        <a href="#how">How it works</a>
+        <a href="#dogfooding">Project notes</a>
+        <a href="#setup">Setup</a>
+        <a href="#tools">Tools</a>
+        <a href="#cli">CLI</a>
+      </nav>
+      <a class="github" href="https://github.com/danielmarbach/mnemonic">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.477 2 2 6.477 2 12c0 4.42 2.865 8.17 6.839 9.49.5.092.682-.217.682-.482 0-.237-.008-.866-.013-1.7-2.782.603-3.369-1.34-3.369-1.34-.454-1.156-1.11-1.463-1.11-1.463-.908-.62.069-.608.069-.608 1.003.07 1.531 1.03 1.531 1.03.892 1.529 2.341 1.087 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.11-4.555-4.943 0-1.091.39-1.984 1.029-2.683-.103-.253-.446-1.27.098-2.647 0 0 .84-.269 2.75 1.025A9.578 9.578 0 0112 6.836c.85.004 1.705.114 2.504.336 1.909-1.294 2.747-1.025 2.747-1.025.546 1.377.203 2.394.1 2.647.64.699 1.028 1.592 1.028 2.683 0 3.842-2.339 4.687-4.566 4.935.359.309.678.919.678 1.852 0 1.336-.012 2.415-.012 2.741 0 .267.18.579.688.481C19.138 20.165 22 16.418 22 12c0-5.523-4.477-10-10-10z"/></svg>
-        View on GitHub
+        GitHub
       </a>
+      <button type="button" class="menu" aria-controls="navigation" aria-expanded="false" aria-label="Menu">
+        <svg width="22" height="22" viewBox="0 0 22 22" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 7h18M2 15h18"/></svg>
+      </button>
     </div>
-
-    <div class="hero-terminal fade-up">
-      <div class="terminal-bar">
-        <div class="terminal-dot red"></div>
-        <div class="terminal-dot yellow"></div>
-        <div class="terminal-dot green"></div>
-        <div class="terminal-title">agent &mdash; mnemonic project</div>
+  </header>
+  <main id="main">
+    <section class="hero">
+      <div class="wrap">
+        <h1>Your AI assistant<br><span>remembers</span> your projects.</h1>
+        <p class="intro">mnemonic is a local MCP server that stores project decisions as Markdown in git. Your assistant can recall them in the next session.</p>
+        <div class="actions">
+          <a class="primary" href="#setup">Get started
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 10h15m-6-6 6 6-6 6"/></svg>
+          </a>
+          <button type="button" class="install" data-copy aria-label="Copy npm install @danielmarbach/mnemonic-mcp">
+            <code>npm install @danielmarbach/mnemonic-mcp</code>
+            <svg aria-hidden="true" width="17" height="17" viewBox="0 0 18 18" stroke="currentColor" stroke-width="1.4" fill="none"><rect x="6" y="6" width="10" height="10" rx="2"/><path d="M12 4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2"/></svg>
+          </button>
+        </div>
+        <div class="stage">
+          <svg class="branches" viewBox="0 0 1600 440" width="1600" height="440" fill="none" aria-hidden="true">
+            <defs>
+              <g id="history">
+                <g stroke="#32443f">
+                  <path d="M0 207H386M0 147h170q20 0 34 14l32 32q14 14 34 14M0 313h221q20 0 34-14l78-78q14-14 34-14"/>
+                  <path d="M0 252h120q20 0 34 14l33 33q14 14 34 14M0 105h65q20 0 34 14l14 14q14 14 34 14M0 368h127q20 0 34-14l27-27q14-14 34-14"/>
+                  <path d="M0 57h226q20 0 34 14l48 48q14 14 34 14h45M0 397h269q20 0 34-14l44-44q14-14 34-14h42" stroke-dasharray="3 6"/>
+                </g>
+                <g stroke="#69847c" fill="#101c1a" stroke-width="1.5">
+                  <circle cx="145" cy="147" r="4"/><circle cx="226" cy="57" r="4"/><circle cx="86" cy="207" r="4"/><circle cx="188" cy="207" r="4"/><circle cx="120" cy="252" r="4"/><circle cx="270" cy="397" r="4"/>
+                </g>
+                <path d="M84 313h137q20 0 34-14l78-78q14-14 34-14h24" stroke="#51cf96" stroke-width="1.5"/>
+                <g fill="#73f2b4" stroke="#102f25" stroke-width="4">
+                  <circle cx="221" cy="313" r="6.5"/><circle cx="285" cy="269" r="6.5"/><circle cx="331" cy="207" r="6.5"/>
+                </g>
+              </g>
+            </defs>
+            <use href="#history"/>
+            <use href="#history" transform="translate(1600 440) rotate(180)"/>
+          </svg>
+          <section class="terminal" aria-label="Example of memory across two sessions" data-switch>
+            <div class="bar">
+              <div class="switch" role="group" aria-label="Example session">
+                <button type="button" aria-pressed="false" aria-controls="save">Session 1 <span>Remember</span></button>
+                <svg aria-hidden="true" width="32" height="12" viewBox="0 0 32 12" fill="none" stroke="currentColor"><path d="M0 6h30m-5-5 5 5-5 5"/></svg>
+                <button type="button" aria-pressed="true" aria-controls="restore">Session 2 <span>Recall</span></button>
+              </div>
+              <span class="repo"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.4"><circle cx="4" cy="3" r="1.8"/><circle cx="4" cy="13" r="1.8"/><circle cx="12" cy="4" r="1.8"/><path d="M4 5v6m8-5c0 6-8 2-8 6"/></svg>mnemonic</span>
+            </div>
+            <div aria-live="polite">
+              <div class="transcript" id="save" hidden>
+                <p class="prompt">Remember why we keep embeddings out of git.</p>
+                <p class="call"><b>remember</b> "mnemonic key design decisions"</p>
+                <p class="result">mnemonic-key-design-decisions</p>
+                <p>Commit the Markdown notes. Ignore the embedding files because float arrays can't be merged. Each machine can rebuild them from the notes.</p>
+              </div>
+              <div class="transcript" id="restore">
+                <p class="prompt">Why aren't we committing embeddings?</p>
+                <p class="call"><b>recall</b> "project architecture and key decisions"</p>
+                <p class="result">mnemonic-key-design-decisions <span>score: 0.88</span></p>
+                <p>Embedding arrays can't be merged in git. We commit the Markdown notes instead and rebuild the embeddings on each machine.</p>
+              </div>
+            </div>
+          </section>
+        </div>
       </div>
-      <div class="terminal-body">
-        <span class="t-line"><span class="t-prompt">&#x276f;</span> <span class="t-cmt"># New session. Context restored before you type a word.</span></span>
-        <span class="t-line">&nbsp;</span>
-        <span class="t-line"><span class="t-prompt">&#x276f;</span> <span class="t-cmd">recall "project architecture and key decisions"</span></span>
-        <span class="t-line">&nbsp;</span>
-        <span class="t-line"><span class="t-ok">&#x2713;</span> <span class="t-key">mnemonic-project-overview-and-purpose</span> &nbsp; <span class="t-val">score: 0.96</span></span>
-        <span class="t-line">  <span class="t-cmt">MCP memory server backed by plain markdown + JSON, synced via git.</span></span>
-        <span class="t-line">  <span class="t-cmt">No database, no permanent services. Notes are .md files with YAML</span></span>
-        <span class="t-line">  <span class="t-cmt">frontmatter; embeddings are gitignored, recomputed locally,</span></span>
-        <span class="t-line">  <span class="t-cmt">and generated by Ollama by default. Server spawns on demand.</span></span>
-        <span class="t-line">  <span class="t-val">tags:</span> architecture, mcp, overview</span>
-        <span class="t-line">&nbsp;</span>
-        <span class="t-line"><span class="t-ok">&#x2713;</span> <span class="t-key">mnemonic-key-design-decisions</span> &nbsp; <span class="t-val">score: 0.88</span></span>
-        <span class="t-line">  <span class="t-cmt">One file per note for git conflict isolation. Embeddings gitignored</span></span>
-        <span class="t-line">  <span class="t-cmt">because float arrays can't be merged. Project ID derived from git</span></span>
-        <span class="t-line">  <span class="t-cmt">remote URL, not local path — stays stable across machines.</span></span>
-        <span class="t-line">  <span class="t-val">tags:</span> design, decisions, architecture</span>
+    </section>
+
+    <section class="band" id="how">
+      <div class="wrap split">
+        <div>
+          <h2>Personal notes.<br>Shared decisions.</h2>
+          <p class="description">Keep team decisions in the repository and personal preferences in a separate vault. Both use ordinary Markdown files with YAML frontmatter.</p>
+          <p>The MCP server starts when your client needs it. No database or always-on memory service.</p>
+        </div>
+        <div class="vaults" data-switch>
+          <div class="switch" role="group" aria-label="Explore storage locations">
+            <button type="button" aria-pressed="true" aria-controls="project">Project vault</button>
+            <button type="button" aria-pressed="false" aria-controls="personal">Main vault</button>
+            <button type="button" aria-pressed="false" aria-controls="sources">Document sources</button>
+          </div>
+          <div id="project">
+            <p>Project memories committed into <code>&lt;git-root&gt;/.mnemonic/</code> alongside your source code. Architecture decisions, bug fix context, and tribal knowledge travel with the repo.</p>
+        <div class="file-tree">
+<span class="dir">your-project/</span>
+<span class="dir">  .mnemonic/</span>
+<span class="file">    .gitignore</span>
+<span class="dir">    notes/</span>
+<span class="note">      auth-bug-fix-d4e5f6.md</span>
+<span class="note">      jwt-migration-a1b2c3.md</span>
+<span class="dir">    embeddings/</span>
+<span class="gray">      *.json  ← gitignored</span>
+<span class="dir">    projections/</span>
+<span class="gray">      *.json  ← gitignored</span>
+        </div>
+          </div>
+          <div id="personal" hidden>
+            <p>Private global memories stored in <code>~/mnemonic-vault</code>, its own git repo. Use it for cross-project knowledge, user preferences, early brainstorming before a repo exists, and anything you do not want committed to a project repo.</p>
+        <div class="file-tree">
+<span class="dir">~/mnemonic-vault/</span>
+<span class="file">  .gitignore</span>
+<span class="dir">  notes/</span>
+<span class="note">    setup-notes-a1b2c3.md</span>
+<span class="note">    user-prefs-d4e5f6.md</span>
+<span class="dir">  embeddings/</span>
+<span class="gray">    *.json  ← gitignored</span>
+<span class="dir">  projections/</span>
+<span class="gray">    *.json  ← gitignored</span>
+        </div>
+          </div>
+          <div id="sources" hidden>
+            <p>Read-only knowledge from other repositories you point at, with no copying and nothing written back. Attach a repo and its markdown documentation becomes searchable alongside your memories, so context from adjacent projects, frameworks, or runbooks surfaces when it matters. <code>sync</code> pulls a pinned revision and indexes it; the index lives next to your project vault and is rebuilt on demand.</p>
+      <div class="file-tree">
+<span class="dir">external-repo/</span>
+<span class="gray">  docs/                   ← attached, read-only</span>
+<span class="note">    api.md</span>
+<span class="note">    getting-started.md</span>
+<span class="dir">your-project/.mnemonic/</span>
+<span class="dir">  embeddings/doc-source/</span>
+<span class="gray">    *.json  ← gitignored, rebuilt on sync</span>
       </div>
-    </div>
-  </div>
-</section>
-
-<div class="divider"></div>
-
-<!-- ── Why section ── -->
-<section>
-  <svg class="section-art" width="480" height="480" viewBox="0 0 480 480" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <!-- Concentric rotated squares (diamonds) -->
-    <polygon points="240,210 270,240 240,270 210,240" stroke="#4ade80" stroke-width="1.5"/>
-    <polygon points="240,178 302,240 240,302 178,240" stroke="#4ade80" stroke-width="1.2"/>
-    <polygon points="240,142 338,240 240,338 142,240" stroke="#06b6d4" stroke-width="1"/>
-    <polygon points="240,102 378,240 240,378 102,240" stroke="#06b6d4" stroke-width="0.8"/>
-    <polygon points="240,62 418,240 240,418 62,240" stroke="#4ade80" stroke-width="0.6" stroke-dasharray="6 4"/>
-    <polygon points="240,22 458,240 240,458 22,240" stroke="#4ade80" stroke-width="0.4" stroke-dasharray="3 7"/>
-    <!-- Radiating axis lines -->
-    <line x1="240" y1="240" x2="240" y2="22" stroke="#4ade80" stroke-width="0.4" stroke-dasharray="3 6"/>
-    <line x1="240" y1="240" x2="458" y2="240" stroke="#4ade80" stroke-width="0.4" stroke-dasharray="3 6"/>
-    <line x1="240" y1="240" x2="240" y2="458" stroke="#06b6d4" stroke-width="0.4" stroke-dasharray="3 6"/>
-    <line x1="240" y1="240" x2="22" y2="240" stroke="#06b6d4" stroke-width="0.4" stroke-dasharray="3 6"/>
-    <!-- Vertex dots at outer diamond -->
-    <circle cx="240" cy="62" r="3" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="418" cy="240" r="3" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="240" cy="418" r="3" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="62" cy="240" r="3" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="240" cy="240" r="5" stroke="#4ade80" stroke-width="1.5"/>
-  </svg>
-  <div class="container">
-    <div class="section-label">Why mnemonic</div>
-    <h2 class="section-title">Stop re-explaining your codebase.</h2>
-    <p class="section-desc">Your AI assistant forgets everything between sessions. mnemonic carries that context forward without a database or SaaS subscription.</p>
-
-    <div class="features-grid">
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x1F4C4;</span>
-        <h3>Plain markdown, always</h3>
+          </div>
+        </div>
+      </div>
+      <div class="wrap recall">
+        <svg class="section-art vault-art" viewBox="0 0 410 190" aria-hidden="true">
+          <g id="vault-symbol">
+            <path d="M1 16v92a80 15 0 0 0 160 0V16"/>
+            <ellipse cx="81" cy="16" rx="80" ry="15"/>
+            <path d="M29 53h104M29 68h90M29 83h75"/>
+          </g>
+          <use href="#vault-symbol" x="248" y="65"/>
+          <path d="M161 47h24q20 0 20 20v2q0 20 20 20h23m0 52h-23q-20 0-20-20v-2q0-20-20-20h-24" stroke-dasharray="5 5"/>
+          <path d="m241 82 7 7-7 7m-73-4-7 7 7 7"/>
+        </svg>
+        <h3>From question to context</h3>
+        <p>Recall looks for meaning and exact wording, then follows links between notes. It combines those matches into a single ranked list.</p>
+        <div class="pipeline">
+          <div><strong>Recall query</strong><span>Project context</span></div>
+          <div><strong>Hybrid search</strong><span>Semantic, lexical and full-text</span></div>
+          <div><strong>Connected notes</strong><span>Relationship context</span></div>
+          <div><strong>Ranked results</strong><span>Bounded rank fusion</span></div>
+        </div>
+        <details>
+          <summary>How project scope and ranking work</summary>
+          <div class="more">
+            <h4>Project-scoped recall</h4>
+        <p>Memories belong to projects. When you're in a repo, the default recall applies project-anchored precision: strongly matching global memories, anchored (<code>alwaysLoad</code>) notes, exact wording, and connected context still surface, while weakly-matching global noise stays out of the default set. Pass <code>scope: "all"</code> explicitly to include everything.</p>
+            <h4>Hybrid recall, provider-aware</h4>
+        <p>Ollama is the local default, and advanced users can choose OpenAI-compatible endpoints, native OpenAI, or Gemini. <code>recall</code> combines conceptual search with exact names, identifiers, phrases, error codes, versions, and connected notes. Embeddings are gitignored, recomputed on each machine, and never committed.</p>
+            <h4>Agents know what to trust</h4>
+        <p>Every <code>recall</code> result carries structured quality signals: <code>signalStrength</code> rates each note on role, centrality, and recency; <code>retrievalCoverage</code> shows how many of your most important notes made it in; <code>diversity</code> reveals how many perspectives the result set spans. Agents see ranked notes and the signals behind each result.</p>
+          </div>
+        </details>
+        <details>
+          <summary>What gets saved, shared and migrated</summary>
+          <div class="more">
+            <h4>Plain markdown, always</h4>
         <p>Every memory is a markdown file with YAML frontmatter. If you stop using mnemonic, you can still read, search, and commit those notes because they remain independent of the tool.</p>
-      </div>
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x1F3AF;</span>
-        <h3>Project-scoped recall</h3>
-        <p>Memories belong to projects. When you're in a repo, the default recall applies project-anchored precision: strongly matching global memories, anchored (<code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--primary-lt)">alwaysLoad</code>) notes, exact wording, and connected context still surface, while weakly-matching global noise stays out of the default set. Pass <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--primary-lt)">scope: "all"</code> explicitly to include everything.</p>
-      </div>
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x1F33F;</span>
-        <h3>Git is the database</h3>
-        <p>No Postgres to babysit. Every <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--primary-lt)">remember</code>, <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--primary-lt)">update</code>, and <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--primary-lt)">consolidate</code> creates a semantic git commit. Your decision log and implementation plans travel with the code in the same history. Pushes are controlled so project-vault writes do not fail on unpublished branches by default. History is inspectable, conflicts are isolated to individual files, and sync works across machines.</p>
-      </div>
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x1F50D;</span>
-        <h3>Hybrid recall, provider-aware</h3>
-        <p>Ollama is the local default, and advanced users can choose OpenAI-compatible endpoints, native OpenAI, or Gemini. <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--primary-lt)">recall</code> combines conceptual search with exact names, identifiers, phrases, error codes, versions, and connected notes. Embeddings are gitignored, recomputed on each machine, and never committed.</p>
-      </div>
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x1F91D;</span>
-        <h3>Shared team memory</h3>
-        <p>Project memories live in <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--cyan-lt)">.mnemonic/</code> inside your repo. Commit them alongside code so the whole team benefits from captured decisions.</p>
-      </div>
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x26A1;</span>
-        <h3>No always-on service</h3>
+            <h4>Git is the database</h4>
+        <p>No Postgres to babysit. Every <code>remember</code>, <code>update</code>, and <code>consolidate</code> creates a semantic git commit. Your decision log and implementation plans travel with the code in the same history. Pushes are controlled so project-vault writes do not fail on unpublished branches by default. History is inspectable, conflicts are isolated to individual files, and sync works across machines.</p>
+            <h4>Shared team memory</h4>
+        <p>Project memories live in <code>.mnemonic/</code> inside your repo. Commit them alongside code so the whole team benefits from captured decisions.</p>
+            <h4>No always-on service</h4>
         <p>The MCP server starts on demand via stdio. Claude Code, Cursor, and other MCP clients invoke it per-session. Zero background processes when you're not using it.</p>
-      </div>
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x1F6E1;&#xFE0F;</span>
-        <h3>Safe schema upgrades</h3>
+            <h4>Safe schema upgrades</h4>
         <p>Pending migrations are visible per vault, dry-runs are built in, and failed runs roll staged note writes back instead of leaving half-migrated memories behind.</p>
-      </div>
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x1F4CC;</span>
-        <h3>Notes surface smarter over time</h3>
-        <p>Mark notes <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--cyan-lt)">temporary</code> for plans and WIP, and <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--cyan-lt)">permanent</code> for decisions worth keeping. Capture what future work will need: decisions, outcomes, corrections, and constraints. Leave routine chatter out. Pin any note as a session anchor to always bring it to the top.</p>
-      </div>
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x1F4DC;</span>
-        <h3>Understand how decisions evolved</h3>
-        <p>Opt-in temporal mode adds compact git-backed history to <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--primary-lt)">recall</code> results. Each change is described in plain language, such as "Expanded the note with additional detail" or "Connected this note to related work". The overall arc is summarised too: "The core decision remained stable while rationale expanded." See how a decision formed without wading through raw diffs.</p>
-      </div>
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x1F4CA;</span>
-        <h3>Agents know what to trust</h3>
-        <p>Every <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--primary-lt)">recall</code> result carries structured quality signals: <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--cyan-lt)">signalStrength</code> rates each note on role, centrality, and recency; <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--cyan-lt)">retrievalCoverage</code> shows how many of your most important notes made it in; <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--cyan-lt)">diversity</code> reveals how many perspectives the result set spans. Agents see ranked notes and the signals behind each result.
-      </div>
-      <div class="feature-card fade-up">
-        <span class="feature-icon">&#x1F517;</span>
-        <h3>Federated knowledge</h3>
+            <h4>Federated knowledge</h4>
         <p>Link other repositories as read-only knowledge sources so relevant context from adjacent projects surfaces automatically in recall and summaries. Mark an attachment writable and mnemonic can remember, update, and relate notes across repository boundaries while keeping each project's decision log in its own git history. Use document-source attachments to index external markdown documentation as searchable content alongside your memories.</p>
-      </div>
-    </div>
-  </div>
-</section>
+            <p class="section-desc">
+      No project yet? Capture ideas in the main vault first, then move only project-specific notes into your repo once it exists.
+    </p>
+          </div>
+        </details>
+        <details>
+          <summary>How notes change over time</summary>
+          <div class="more">
+            <h4>Notes surface smarter over time</h4>
+        <p>Mark notes <code>temporary</code> for plans and WIP, and <code>permanent</code> for decisions worth keeping. Capture what future work will need: decisions, outcomes, corrections, and constraints. Leave routine chatter out. Pin any note as a session anchor to always bring it to the top.</p>
+            <h4>Understand how decisions evolved</h4>
+        <p>Opt-in temporal mode adds compact git-backed history to <code>recall</code> results. Each change is described in plain language, such as "Expanded the note with additional detail" or "Connected this note to related work". The overall arc is summarised too: "The core decision remained stable while rationale expanded." See how a decision formed without wading through raw diffs.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Compare mnemonic with other memory tools</summary>
+          <div class="more">
+            <p class="section-desc">mnemonic combines repo-scoped shared memory with a personal global vault. The main differences from similar tools are where memory lives, how it is shared, and whether it depends on a hosted service.</p>
 
-<div class="divider"></div>
-
-<!-- ── How mnemonic is different ── -->
-<section>
-  <svg class="section-art" width="480" height="480" viewBox="0 0 480 480" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <!-- Left-side branching diagram: center node branches to three downstream nodes -->
-    <circle cx="80" cy="240" r="8" stroke="#4ade80" stroke-width="1.5"/>
-    <line x1="88" y1="240" x2="160" y2="200" stroke="#4ade80" stroke-width="1.2"/>
-    <line x1="88" y1="240" x2="160" y2="240" stroke="#4ade80" stroke-width="1.2"/>
-    <line x1="88" y1="240" x2="160" y2="280" stroke="#06b6d4" stroke-width="1.2"/>
-    <circle cx="170" cy="200" r="5" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="170" cy="240" r="5" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="170" cy="280" r="5" stroke="#06b6d4" stroke-width="1"/>
-    <!-- Upstream gathering nodes converge to center -->
-    <line x1="300" y1="140" x2="220" y2="200" stroke="#4ade80" stroke-width="0.8" stroke-dasharray="4 3"/>
-    <line x1="360" y1="180" x2="280" y2="220" stroke="#4ade80" stroke-width="0.8" stroke-dasharray="4 3"/>
-    <line x1="380" y1="240" x2="200" y2="240" stroke="#4ade80" stroke-width="0.8" stroke-dasharray="4 3"/>
-    <line x1="360" y1="300" x2="280" y2="260" stroke="#06b6d4" stroke-width="0.8" stroke-dasharray="4 3"/>
-    <line x1="300" y1="340" x2="220" y2="280" stroke="#06b6d4" stroke-width="0.8" stroke-dasharray="4 3"/>
-    <circle cx="310" cy="140" r="4" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="370" cy="180" r="4" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="390" cy="240" r="5" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="370" cy="300" r="4" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="310" cy="340" r="4" stroke="#06b6d4" stroke-width="1"/>
-    <!-- Right-side continuation from center -->
-    <line x1="160" y1="240" x2="420" y2="240" stroke="#4ade80" stroke-width="0.8" stroke-dasharray="6 4"/>
-    <circle cx="430" cy="240" r="6" stroke="#4ade80" stroke-width="1.2"/>
-  </svg>
-  <div class="container">
-    <div class="section-label">Comparison</div>
-    <h2 class="section-title">How mnemonic is different.</h2>
-    <p class="section-desc">mnemonic combines repo-scoped shared memory with a personal global vault. The main differences from similar tools are where memory lives, how it is shared, and whether it depends on a hosted service.</p>
-
-    <div class="compare-table-wrap fade-up">
+    <div class="table-wrap" tabindex="0">
       <table class="compare-table">
         <thead>
           <tr>
@@ -1375,451 +256,211 @@
     </div>
 
     <p class="compare-footnote">For deeper comparison notes and FAQs, see the <a href="https://github.com/danielmarbach/mnemonic/blob/main/README.md#faq" target="_blank" rel="noopener">README FAQ</a>.</p>
-  </div>
-</section>
-
-<div class="divider"></div>
-
-<!-- ── How it works ── -->
-<section id="how">
-  <svg class="section-art" width="480" height="480" viewBox="0 0 480 480" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <defs>
-      <marker id="how-ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-        <polyline points="0,1 9,5 0,9" stroke="#4ade80" stroke-width="1.5" fill="none"/>
-      </marker>
-      <marker id="how-ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-        <polyline points="0,1 9,5 0,9" stroke="#06b6d4" stroke-width="1.5" fill="none"/>
-      </marker>
-    </defs>
-    <!-- Main vault (green, top) -->
-    <rect x="105" y="88" width="210" height="128" rx="10" stroke="#4ade80" stroke-width="1.5"/>
-    <ellipse cx="210" cy="88" rx="105" ry="18" stroke="#4ade80" stroke-width="1.5"/>
-    <line x1="140" y1="138" x2="285" y2="138" stroke="#4ade80" stroke-width="0.8"/>
-    <line x1="140" y1="156" x2="265" y2="156" stroke="#4ade80" stroke-width="0.6"/>
-    <line x1="140" y1="174" x2="248" y2="174" stroke="#4ade80" stroke-width="0.5"/>
-    <!-- Project vault (cyan, bottom) -->
-    <rect x="135" y="286" width="210" height="128" rx="10" stroke="#06b6d4" stroke-width="1.5"/>
-    <ellipse cx="240" cy="286" rx="105" ry="18" stroke="#06b6d4" stroke-width="1.5"/>
-    <line x1="170" y1="334" x2="315" y2="334" stroke="#06b6d4" stroke-width="0.8"/>
-    <line x1="170" y1="352" x2="295" y2="352" stroke="#06b6d4" stroke-width="0.6"/>
-    <line x1="170" y1="370" x2="278" y2="370" stroke="#06b6d4" stroke-width="0.5"/>
-    <!-- Routing arrow: main vault → project vault -->
-    <path d="M 188,216 C 178,250 195,256 205,286" stroke="#4ade80" stroke-width="1" fill="none" stroke-dasharray="5 3" marker-end="url(#how-ag)"/>
-    <!-- Routing arrow: project vault → main vault -->
-    <path d="M 278,286 C 290,252 272,246 268,216" stroke="#06b6d4" stroke-width="1" fill="none" stroke-dasharray="5 3" marker-end="url(#how-ac)"/>
-  </svg>
-  <div class="container">
-    <div class="section-label">How it works</div>
-    <h2 class="section-title">Two vaults, one mental model.</h2>
-    <p class="section-desc">mnemonic routes memories between a private main vault and a shareable project vault based on where you are and what you're storing, and pulls read-only knowledge from external repositories you attach.</p>
-
-    <div class="how-grid">
-      <div class="vault-card fade-up">
-        <div class="vault-card-header">
-          <div class="vault-pill main">main vault</div>
-        </div>
-        <p>Private global memories stored in <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--primary-lt)">~/mnemonic-vault</code>, its own git repo. Use it for cross-project knowledge, user preferences, early brainstorming before a repo exists, and anything you do not want committed to a project repo.</p>
-        <div class="file-tree">
-<span class="dir">~/mnemonic-vault/</span>
-<span class="file">  .gitignore</span>
-<span class="dir">  notes/</span>
-<span class="note">    setup-notes-a1b2c3.md</span>
-<span class="note">    user-prefs-d4e5f6.md</span>
-<span class="dir">  embeddings/</span>
-<span class="gray">    *.json  ← gitignored</span>
-<span class="dir">  projections/</span>
-<span class="gray">    *.json  ← gitignored</span>
-        </div>
+          </div>
+        </details>
       </div>
+    </section>
 
-      <div class="vault-card fade-up">
-        <div class="vault-card-header">
-          <div class="vault-pill project">project vault</div>
+    <section class="band tinted" id="dogfooding">
+      <div class="wrap">
+        <svg class="section-art loop-art" viewBox="0 0 480 480" aria-hidden="true">
+          <circle cx="240" cy="240" r="210" stroke-dasharray="3 9"/>
+          <path d="M240 70a170 170 0 1 1-147 85"/>
+          <path d="M240 125a115 115 0 1 0 110 133" stroke-dasharray="6 5"/>
+          <path d="m73 162 20-7 6 20"/>
+          <path d="m332 270 18-12 12 18"/>
+          <circle cx="240" cy="240" r="20" stroke-dasharray="3 5"/>
+          <circle cx="240" cy="240" r="6" fill="currentColor"/>
+        </svg>
+        <h2>mnemonic remembers<br>its own decisions.</h2>
+        <p class="description">These notes come from mnemonic’s own <code>.mnemonic/notes/</code> directory. Open a decision to read what changed and why.</p>
+        <div class="log">
+        <details open>
+          <summary><span class="date">Apr 5, 2026</span><span>Orientation before recovery</span></summary>
+          <div class="note">
+            <div class="dogfood-meta">
+            <span class="dogfood-tag">workflow</span>
+            <span class="dogfood-tag">orientation</span>
+            <span class="dogfood-tag">decision</span>
+          </div>
+            <div class="dogfood-body">
+          <p><strong>Call <code>project_memory_summary</code> first for orientation</strong>, then recover working state. The <code>mnemonic-workflow-hint</code> prompt establishes this order explicitly so agents orient on project context before diving into temporary-note recovery.</p>
+          <p><strong>Temporary notes are scaffolding, not permanent knowledge.</strong> When finished work stabilizes, keep the useful outcome, preserve details future work may need, and remove scaffolding when safe. The working-state section in <code>project_memory_summary</code> surfaces WIP notes so agents can resume without searching.</p>
         </div>
-        <p>Project memories committed into <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--cyan-lt)">&lt;git-root&gt;/.mnemonic/</code> alongside your source code. Architecture decisions, bug fix context, and tribal knowledge travel with the repo.</p>
-        <div class="file-tree">
-<span class="dir">your-project/</span>
-<span class="dir">  .mnemonic/</span>
-<span class="file">    .gitignore</span>
-<span class="dir">    notes/</span>
-<span class="note">      auth-bug-fix-d4e5f6.md</span>
-<span class="note">      jwt-migration-a1b2c3.md</span>
-<span class="dir">    embeddings/</span>
-<span class="gray">      *.json  ← gitignored</span>
-<span class="dir">    projections/</span>
-<span class="gray">      *.json  ← gitignored</span>
+            <div class="related">relates to 3 other notes</div>
+            <code>phase-2-design-workflow-hint-first-working-state-continuity-07153fcb</code>
+          </div>
+        </details>
+        <details>
+          <summary><span class="date">Mar 8, 2026</span><span>Recall heuristic instead of full dynamic context loading</span></summary>
+          <div class="note">
+            <div class="dogfood-meta">
+            <span class="dogfood-tag">recall</span>
+            <span class="dogfood-tag">architecture</span>
+            <span class="dogfood-tag">decision</span>
+          </div>
+            <div class="dogfood-body">
+          <p>Do not implement the full runtime project-context loading/unloading architecture yet. Implement a lightweight recall heuristic instead: when <code>scope</code> is <code>all</code>, prefer current-project matches first and widen to global matches only if needed to fill the limit.</p>
+          <p>Rationale: this captures most of the practical benefit without introducing cache lifecycle, invalidation, active-project state, or long-lived runtime complexity. Keep the broader dynamic-loading plan as a future scaling option.</p>
         </div>
+            <div class="related">scaling</div>
+            <code>recall-heuristic-instead-of-full-dynamic-context-12324717</code>
+          </div>
+        </details>
+        <details>
+          <summary><span class="date">Mar 25, 2026</span><span>Active session project cache</span></summary>
+          <div class="note">
+            <div class="dogfood-meta">
+            <span class="dogfood-tag">architecture</span>
+            <span class="dogfood-tag">performance</span>
+            <span class="dogfood-tag">decision</span>
+          </div>
+            <div class="dogfood-body">
+          <p>A module-level singleton in <code>src/cache.ts</code> caches notes, embeddings, and projections per vault for the duration of the MCP session. Notes and embeddings are co-loaded in a single <code>Promise.all()</code> pass on first access, so both are always warm after one I/O round trip.</p>
+          <p>The cache is keyed by project ID and invalidated on every write-path tool. All cache functions are fail-soft: errors return <code>undefined</code> and callers fall back to direct storage. Instrumented with <code>[cache:hit/miss/build/invalidate/fallback]</code> events and per-tool timing.</p>
+        </div>
+            <div class="related">relates to recall-heuristic, enrichment-layer-design</div>
+            <code>active-session-project-cache-single-in-memory-vault-cache-pe-7463f124</code>
+          </div>
+        </details>
+        <details>
+          <summary><span class="date">Mar 28, 2026</span><span>Enrichment layer design: provenance, temporal recall, projections, and relationship expansion</span></summary>
+          <div class="note">
+            <div class="dogfood-meta">
+            <span class="dogfood-tag">architecture</span>
+            <span class="dogfood-tag">design</span>
+            <span class="dogfood-tag">decision</span>
+          </div>
+            <div class="dogfood-body">
+          <p>Recall combines bounded semantic, lexical, and relationship signals while preserving provenance, confidence metadata, projection-based embeddings, and compact temporal history. Exact wording is always available as a rescue channel, words deep in a note body reach fusion through a full-text channel, and relationship expansion remains bounded and semantic-conditioned.</p>
+          <p>Rank fusion and priors stay bounded; failures degrade gracefully to useful basic results.</p>
+        </div>
+            <div class="related">relates to session-cache, role-heuristics</div>
+            <code>enrichment-layer-design-provenance-temporal-recall-projectio-7af26f06</code>
+          </div>
+        </details>
+        <details>
+          <summary><span class="date">Mar 28, 2026</span><span>Temporal Interpretation Strategy</span></summary>
+          <div class="note">
+            <div class="dogfood-meta">
+            <span class="dogfood-tag">design</span>
+            <span class="dogfood-tag">temporal</span>
+            <span class="dogfood-tag">phase-8</span>
+          </div>
+            <div class="dogfood-body">
+          <p>Temporal mode now explains <em>what kind</em> of change happened, not just that one occurred. Each history entry is classified into one of eight semantic categories: create, refine, expand, clarify, connect, restructure, reverse, or unknown. It uses structural signals such as the additions/deletions ratio, churn, relationship changes, and commit message prefixes.</p>
+          <p>Classification is language-independent. Conservative thresholds prefer <code>unknown</code> over misclassification. Raw diffs are intentionally excluded from default output.</p>
+        </div>
+            <div class="related">relates to enrichment-layer-design</div>
+            <code>temporal-interpretation-strategy-f8573d1d</code>
+          </div>
+        </details>
+        </div>
+        <a href="https://github.com/danielmarbach/mnemonic/tree/main/.mnemonic/notes" class="text-link" target="_blank" rel="noopener">
+        Browse the decision log on GitHub
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      </a>
       </div>
-    </div>
+    </section>
 
-    <div class="vault-card fade-up" style="margin-top:32px;">
-      <div class="vault-card-header">
-        <div class="vault-pill source">document sources</div>
-      </div>
-      <p>Read-only knowledge from other repositories you point at, with no copying and nothing written back. Attach a repo and its markdown documentation becomes searchable alongside your memories, so context from adjacent projects, frameworks, or runbooks surfaces when it matters. <code style="font-family:JetBrains Mono,monospace;font-size:0.8em;color:var(--cyan-lt)">sync</code> pulls a pinned revision and indexes it; the index lives next to your project vault and is rebuilt on demand.</p>
-      <div class="file-tree">
-<span class="dir">external-repo/</span>
-<span class="gray">  docs/                   ← attached, read-only</span>
-<span class="note">    api.md</span>
-<span class="note">    getting-started.md</span>
-<span class="dir">your-project/.mnemonic/</span>
-<span class="dir">  embeddings/doc-source/</span>
-<span class="gray">    *.json  ← gitignored, rebuilt on sync</span>
-      </div>
-    </div>
-
-    <p class="section-desc fade-up" style="margin-top:24px;max-width:760px;">
-      No project yet? Capture ideas in the main vault first, then move only project-specific notes into your repo once it exists.
-    </p>
-
-    <div class="recall-flow fade-up">
-      <h3>Recall flow &mdash; bounded hybrid search</h3>
-      <p class="section-desc" style="margin-bottom:16px;font-size:0.875rem;">Semantic search finds conceptual matches while lexical search catches exact names, identifiers, phrases, and versions on every query, including identifiers deep inside long notes. Notes that contain the exact identifier from a query get their own rank in the fusion. Relationship context adds connected notes, and bounded rank fusion keeps the final result stable and fail-soft.</p>
-      <div class="flow-steps">
-        <div class="flow-step">
-          <div class="flow-step-box" style="border-color:rgba(74,222,128,0.25);color:var(--primary-lt)">recall query</div>
-          <div class="flow-step-label">your search</div>
+    <section id="setup" class="band">
+      <div class="wrap">
+        <h2>Set up mnemonic.</h2>
+        <p class="description">For a local setup, use Node.js 20+ and Ollama. You can also configure OpenAI-compatible endpoints, OpenAI or Gemini.</p>
+        <div class="steps">
+          <section>
+            <h3>Download the embedding model</h3>
+            <div>
+              <div class="code-block">
+          <div class="code-block-header">
+            <span class="code-label">bash</span>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
+          </div>
+          <pre tabindex="0"><span class="cmd">ollama pull nomic-embed-text-v2-moe</span></pre>
         </div>
-        <div class="flow-arrow">&#x2192;</div>
-        <div class="flow-step">
-          <div class="flow-step-box">semantic search</div>
-          <div class="flow-step-label">provider-aware</div>
-        </div>
-        <div class="flow-arrow">&#x2192;</div>
-        <div class="flow-step">
-          <div class="flow-step-box">exact wording</div>
-          <div class="flow-step-label">lexical channel</div>
-        </div>
-        <div class="flow-arrow">+</div>
-        <div class="flow-step">
-          <div class="flow-step-box">whole-note words</div>
-          <div class="flow-step-label">full-text channel</div>
-        </div>
-        <div class="flow-arrow">+</div>
-        <div class="flow-step">
-          <div class="flow-step-box">relationship context</div>
-          <div class="flow-step-label">connected notes</div>
-        </div>
-        <div class="flow-arrow">&#x2192;</div>
-        <div class="flow-step">
-          <div class="flow-step-box">bounded rank fusion</div>
-          <div class="flow-step-label"><span class="boost-badge">stable ranking</span></div>
-        </div>
-        <div class="flow-arrow">&#x2192;</div>
-        <div class="flow-step">
-          <div class="flow-step-box" style="border-color:rgba(6,182,212,0.3);color:var(--cyan-lt)">ranked results</div>
-          <div class="flow-step-label">best match first</div>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<div class="divider"></div>
-
-<!-- ── Tools ── -->
-<section id="tools" class="tools-section">
-  <svg class="section-art" width="480" height="480" viewBox="0 0 480 480" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <!-- Grid lines (horizontal) -->
-    <path d="M 60,80 H 420 M 60,160 H 420 M 60,240 H 420 M 60,320 H 420 M 60,400 H 420" stroke="#4ade80" stroke-width="0.5"/>
-    <!-- Grid lines (vertical) -->
-    <path d="M 60,80 V 400 M 150,80 V 400 M 240,80 V 400 M 330,80 V 400 M 420,80 V 400" stroke="#06b6d4" stroke-width="0.5"/>
-    <!-- Row 1 nodes -->
-    <circle cx="60"  cy="80"  r="5"   stroke="#4ade80" stroke-width="1.2"/>
-    <circle cx="150" cy="80"  r="3.5" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="240" cy="80"  r="5"   stroke="#4ade80" stroke-width="1.2"/>
-    <circle cx="330" cy="80"  r="3.5" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="420" cy="80"  r="4"   stroke="#4ade80" stroke-width="1"/>
-    <!-- Row 2 nodes -->
-    <circle cx="60"  cy="160" r="3.5" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="150" cy="160" r="5"   stroke="#06b6d4" stroke-width="1.2"/>
-    <circle cx="240" cy="160" r="3.5" stroke="#4ade80" stroke-width="1"/>
-    <circle cx="330" cy="160" r="5"   stroke="#06b6d4" stroke-width="1.2"/>
-    <circle cx="420" cy="160" r="3.5" stroke="#4ade80" stroke-width="1"/>
-    <!-- Row 3 nodes (center) -->
-    <circle cx="60"  cy="240" r="4"   stroke="#4ade80" stroke-width="1"/>
-    <circle cx="150" cy="240" r="3.5" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="240" cy="240" r="7"   stroke="#4ade80" stroke-width="1.5"/>
-    <circle cx="330" cy="240" r="3.5" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="420" cy="240" r="4"   stroke="#4ade80" stroke-width="1"/>
-    <!-- Row 4 nodes -->
-    <circle cx="60"  cy="320" r="3.5" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="150" cy="320" r="5"   stroke="#06b6d4" stroke-width="1.2"/>
-    <circle cx="240" cy="320" r="3.5" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="330" cy="320" r="5"   stroke="#4ade80" stroke-width="1.2"/>
-    <circle cx="420" cy="320" r="3.5" stroke="#06b6d4" stroke-width="1"/>
-    <!-- Row 5 nodes -->
-    <circle cx="60"  cy="400" r="4"   stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="150" cy="400" r="3.5" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="240" cy="400" r="5"   stroke="#06b6d4" stroke-width="1.2"/>
-    <circle cx="330" cy="400" r="3.5" stroke="#06b6d4" stroke-width="1"/>
-    <circle cx="420" cy="400" r="4"   stroke="#06b6d4" stroke-width="1"/>
-  </svg>
-  <div class="container">
-    <div class="section-label">MCP tools</div>
-    <h2 class="section-title">Tools for capture, recall, and maintenance.</h2>
-    <p class="section-desc">All tools are text-first and optimized for LLM consumption. They stay compact and semantically explicit without unnecessary structure. On protected branches, write actions pause and ask before committing unless you choose a different policy.</p>
-
-    <div class="tools-categories">
-
-      <!-- Capture & Retrieve -->
-      <div>
-        <div class="tool-category-header">Capture &amp; Retrieve</div>
-        <div class="tool-category-grid">
-          <div class="tool-card" data-tip="Tell the AI what to remember: a decision, a pattern, or a gotcha. Stores it in your project or personal vault and links it to the current context.">
-            <div class="tool-card-name">remember</div>
-            <div class="tool-card-purpose">Save something worth keeping</div>
-          </div>
-          <div class="tool-card" data-tip="Finds the most relevant notes for any question. With cwd, the default applies project-anchored precision: project memories surface first, curated and strongly matching global notes still appear, and weak global noise is gated (pass scope: &quot;all&quot; for everything). Without cwd only the global vault is searched (the response says so); explicit scope &quot;global&quot; reads the main vault. Results show each note&#39;s summary and the passage that best matches the question; get returns the full note, or pass detail: &quot;full&quot; to inline bodies. Temporal mode shows how a note changed over time, and optional recall evidence gives a short plain-language reason for each result. Document-source attachments contribute documentChunks alongside memory results.">
-            <div class="tool-card-name">recall</div>
-            <div class="tool-card-purpose">Ask what you've previously learned - or how it evolved</div>
-          </div>
-          <div class="tool-card" data-tip="Edit an existing note's content, title, or tags. Keep your memory base current instead of letting outdated notes pile up alongside fresh ones.">
-            <div class="tool-card-name">update</div>
-            <div class="tool-card-purpose">Correct or expand a memory</div>
-          </div>
-          <div class="tool-card" data-tip="Permanently deletes a note and removes its connections. This cannot be undone, so use it for notes you no longer need.">
-            <div class="tool-card-name">forget</div>
-            <div class="tool-card-purpose">Remove something no longer useful</div>
-          </div>
-          <div class="tool-card" data-tip="Retrieve a note directly by its ID when you already know which note you need. It also resolves doc: and chunk: handles for exact document content from indexed document-source attachments.">
-            <div class="tool-card-name">get</div>
-            <div class="tool-card-purpose">Pull up a specific note</div>
-          </div>
-          <div class="tool-card" data-tip="Browse what's stored. Filter by project, tag, or location to take inventory before starting work. Results come 50 per page with a cursor for the next page.">
-            <div class="tool-card-name">list</div>
-            <div class="tool-card-purpose">See all memories for a project or tag</div>
-          </div>
-          <div class="tool-card" data-tip="Shows the most recently touched notes. Use it at the start of a session to restore context without remembering what you were doing.">
-            <div class="tool-card-name">recent_memories</div>
-            <div class="tool-card-purpose">Pick up where you left off</div>
-          </div>
-          <div class="tool-card" data-tip="Suggests canonical tags for a specific note before you create a memory. Pass note context such as a title or content snippet to get compact, relevant suggestions; use browse mode only when you intentionally want broader inventory output.">
-            <div class="tool-card-name">discover_tags</div>
-            <div class="tool-card-purpose">Suggest canonical tags for a note</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Knowledge Graph -->
-      <div>
-        <div class="tool-category-header">Knowledge Graph</div>
-        <div class="tool-category-grid">
-          <div class="tool-card" data-tip="Mark how two notes relate: one may explain another, provide an example, or supersede it. The relationships form a navigable knowledge graph.">
-            <div class="tool-card-name">relate</div>
-            <div class="tool-card-purpose">Connect two memories</div>
-          </div>
-          <div class="tool-card" data-tip="Removes the link between two notes without deleting either one. Useful when a connection no longer makes sense after things have evolved.">
-            <div class="tool-card-name">unrelate</div>
-            <div class="tool-card-purpose">Break a connection between memories</div>
-          </div>
-          <div class="tool-card" data-tip="Shows all the links between notes as a map. Useful for spotting clusters of related knowledge or finding notes that have drifted out of context.">
-            <div class="tool-card-name">memory_graph</div>
-            <div class="tool-card-purpose">See how your memories are connected</div>
-          </div>
-          <div class="tool-card" data-tip="Finds notes that cover the same ground and helps you turn them into a clearer lasting memory. Classifies overlap (lineage, duplicate-pressure, unique-evidence-risk, supersession-pressure) and surfaces maintenance warnings. Keep details that still matter; choose whether originals are deleted or kept for traceability.">
-            <div class="tool-card-name">consolidate</div>
-            <div class="tool-card-purpose">Clean up overlapping notes</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Project Context -->
-      <div>
-        <div class="tool-category-header">Project Context</div>
-        <div class="tool-category-grid">
-          <div class="tool-card" data-tip="Uses the git remote URL to give every project a stable identity across your laptop, a colleague's machine, and CI, whether it was cloned over SSH or HTTPS.">
-            <div class="tool-card-name">detect_project</div>
-            <div class="tool-card-purpose">Check which project this folder belongs to</div>
-          </div>
-          <div class="tool-card" data-tip="Get a quick orientation with themes, anchor notes, maintenance warnings, and guidance on which notes to read first.">
-            <div class="tool-card-name">project_memory_summary</div>
-            <div class="tool-card-purpose">What does mnemonic know about this project?</div>
-          </div>
-          <div class="tool-card" data-tip="Tells you whether a note lives in your personal vault or alongside the project's code, and shows exactly where it is on disk.">
-            <div class="tool-card-name">where_is_memory</div>
-            <div class="tool-card-purpose">Find where a specific note lives</div>
-          </div>
-          <div class="tool-card" data-tip="Move a note between your private memory and the project's shared memory without losing the context that makes it useful later.">
-            <div class="tool-card-name">move_memory</div>
-            <div class="tool-card-purpose">Move a note from personal to project (or back)</div>
-          </div>
-          <div class="tool-card" data-tip="Shows which git remote identifies the project and whether you have overridden it, for example to point at an upstream fork instead of your copy.">
-            <div class="tool-card-name">get_project_identity</div>
-            <div class="tool-card-purpose">See this project's identity</div>
-          </div>
-          <div class="tool-card" data-tip="Useful for forks: point mnemonic at 'upstream' instead of 'origin' so your notes stay tied to the canonical project, not just your copy of it.">
-            <div class="tool-card-name">set_project_identity</div>
-            <div class="tool-card-purpose">Change which remote defines this project</div>
-          </div>
-          <div class="tool-card" data-tip="Shows this project's saved memory policy and the values actually in force: where new memories go by default, plus how protected branches are handled for automatic project-vault commits.">
-            <div class="tool-card-name">get_project_memory_policy</div>
-            <div class="tool-card-purpose">Check default memory and protected-branch behavior</div>
-          </div>
-          <div class="tool-card" data-tip="Set per-project policy once: where memories go by default, and whether protected branches should ask, block, or allow automatic project-vault commits. Each setting is independent and can be cleared again.">
-            <div class="tool-card-name">set_project_memory_policy</div>
-            <div class="tool-card-purpose">Set default memory and protected-branch behavior</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Attachments -->
-      <div>
-        <div class="tool-category-header">Attachments</div>
-        <div class="tool-category-grid">
-          <div class="tool-card" data-tip="Link an external repository as a read-only or writable knowledge source. Supports branch pinning, sub-vault selection, and write-through for cross-repo memory. Use kind: document-source to index markdown files as read-only document retrieval sources.">
-            <div class="tool-card-name">add_attachment</div>
-            <div class="tool-card-purpose">Add a federated knowledge source</div>
-          </div>
-          <div class="tool-card" data-tip="Remove a linked repository by its project slug. This stops recall and summaries from including that external vault.">
-            <div class="tool-card-name">remove_attachment</div>
-            <div class="tool-card-purpose">Remove a federated knowledge source</div>
-          </div>
-          <div class="tool-card" data-tip="List every attachment for the current project with its path, branch, and note count. Useful for auditing which repos are feeding into your project memory.">
-            <div class="tool-card-name">list_attachments</div>
-            <div class="tool-card-purpose">See all linked repositories</div>
-          </div>
-          <div class="tool-card" data-tip="Temporarily turn an attachment on or off without deleting its configuration. Good for pausing noisy or currently irrelevant repos.">
-            <div class="tool-card-name">set_attachment_enabled</div>
-            <div class="tool-card-purpose">Toggle an attachment on or off</div>
-          </div>
-          <div class="tool-card" data-tip="Switch which branch an attachment reads from. Useful when you want to follow a release branch or a feature branch instead of main.">
-            <div class="tool-card-name">set_attachment_branch</div>
-            <div class="tool-card-purpose">Change the attachment branch</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Vault Operations -->
-      <div>
-        <div class="tool-category-header">Vault Operations</div>
-        <div class="tool-category-grid">
-          <div class="tool-card" data-tip="Keeps one machine from feeling behind another. It pulls in shared notes, sends up your changes, and refreshes search if this machine is missing pieces. Also indexes document-source attachments from a pinned git revision. Use force if search feels out of date after a bigger change.">
-            <div class="tool-card-name">sync</div>
-            <div class="tool-card-purpose">Keep memories in sync across machines</div>
-          </div>
-          <div class="tool-card" data-tip="Shows whether any format changes are pending for your vault. Run this after updating mnemonic to see what needs to be applied.">
-            <div class="tool-card-name">list_migrations</div>
-            <div class="tool-card-purpose">Check if your vault needs updating</div>
-          </div>
-          <div class="tool-card" data-tip="Applies a format change to your notes. Includes a preview mode so you can see exactly what will change before anything is written.">
-            <div class="tool-card-name">execute_migration</div>
-            <div class="tool-card-purpose">Update your vault to the latest format</div>
-          </div>
-        </div>
-      </div>
-
-    </div>
-  </div>
-</section>
-
-<div class="divider"></div>
-
-<!-- ── Setup ── -->
-<section id="setup">
-  <svg class="section-art" width="480" height="480" viewBox="0 0 480 480" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <!-- Row 1: prompt + long command -->
-    <polyline points="60,88  74,100  60,112" stroke="#4ade80" stroke-width="1.5" fill="none"/>
-    <line x1="84" y1="100" x2="360" y2="100" stroke="#4ade80" stroke-width="1.2"/>
-    <!-- Row 2: indent + output -->
-    <line x1="84" y1="138" x2="290" y2="138" stroke="#4ade80" stroke-width="0.7"/>
-    <line x1="84" y1="152" x2="240" y2="152" stroke="#4ade80" stroke-width="0.5"/>
-    <!-- Row 3: prompt + short command -->
-    <polyline points="60,186 74,198 60,210" stroke="#06b6d4" stroke-width="1.5" fill="none"/>
-    <line x1="84" y1="198" x2="260" y2="198" stroke="#06b6d4" stroke-width="1.2"/>
-    <!-- Row 4: indent + output lines -->
-    <line x1="84" y1="234" x2="380" y2="234" stroke="#06b6d4" stroke-width="0.7"/>
-    <line x1="84" y1="248" x2="310" y2="248" stroke="#06b6d4" stroke-width="0.5"/>
-    <line x1="84" y1="262" x2="270" y2="262" stroke="#06b6d4" stroke-width="0.4"/>
-    <!-- Row 5: prompt + long command -->
-    <polyline points="60,296 74,308 60,320" stroke="#4ade80" stroke-width="1.5" fill="none"/>
-    <line x1="84" y1="308" x2="420" y2="308" stroke="#4ade80" stroke-width="1.2"/>
-    <!-- Row 6: indent + short output -->
-    <line x1="84" y1="344" x2="200" y2="344" stroke="#4ade80" stroke-width="0.7"/>
-    <!-- Row 7: prompt + medium command -->
-    <polyline points="60,378 74,390 60,402" stroke="#06b6d4" stroke-width="1.5" fill="none"/>
-    <line x1="84" y1="390" x2="320" y2="390" stroke="#06b6d4" stroke-width="1.2"/>
-    <!-- Cursor blink indicator -->
-    <rect x="84" y="424" width="10" height="16" rx="1" stroke="#4ade80" stroke-width="1"/>
-  </svg>
-  <div class="container">
-    <div class="section-label">Setup</div>
-    <h2 class="section-title">Running in minutes.</h2>
-    <p class="section-desc">mnemonic requires Node.js 18+. Ollama is the local default for embeddings; OpenAI-compatible, OpenAI, and Gemini providers are optional environment-configured alternatives.</p>
-
-    <div class="quickstart-grid">
-      <div class="qs-col fade-up">
-        <h3>1 &mdash; Prerequisites</h3>
+              <details>
+          <summary>Other models and providers</summary>
+          <div class="more">
+            <p><code>qwen3-embedding:0.6b</code> is also a viable alternative for longer-context notes:</p>
         <div class="code-block">
           <div class="code-block-header">
             <span class="code-label">bash</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre><span class="cmd">ollama pull nomic-embed-text-v2-moe</span></pre>
-        </div>
-        <p><code>qwen3-embedding:0.6b</code> is also a viable alternative for longer-context notes:</p>
-        <div class="code-block">
-          <div class="code-block-header">
-            <span class="code-label">bash</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
-          </div>
-          <pre><span class="cmd">ollama pull qwen3-embedding:0.6b</span></pre>
+          <pre tabindex="0"><span class="cmd">ollama pull qwen3-embedding:0.6b</span></pre>
         </div>
         <p>No code changes are required; set <code>EMBED_MODEL=qwen3-embedding:0.6b</code> (other sizes such as 4B/8B work the same way). For remote or cloud serving, use <code>EMBED_PROVIDER=openai-compatible</code> with <code>EMBED_BASE_URL</code>. Document-source chunks default to 4000 characters; set <code>EMBED_MAX_CHUNK_CHARS</code> to exploit larger model context windows.</p>
-
-        <h3>2 &mdash; Install mnemonic</h3>
-        <p style="font-size:0.85rem;margin:0 0 12px">Pick one:</p>
-        <div class="code-block">
+          </div>
+        </details>
+            </div>
+          </section>
+          <section>
+            <h3>Install mnemonic</h3>
+            <div data-switch>
+              <div class="switch" role="group" aria-label="Installation method">
+            <button type="button" aria-pressed="true" aria-controls="npm">npm</button>
+            <button type="button" aria-pressed="false" aria-controls="brew">Homebrew</button>
+            <button type="button" aria-pressed="false" aria-controls="image">Docker</button>
+            <button type="button" aria-pressed="false" aria-controls="build">Source</button>
+          </div>
+          <div id="npm">
+            <div class="code-block">
           <div class="code-block-header">
             <span class="code-label">npm (recommended)</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre><span class="cmd">npm install @danielmarbach/mnemonic-mcp</span></pre>
+          <pre tabindex="0"><span class="cmd">npm install @danielmarbach/mnemonic-mcp</span></pre>
         </div>
-
-        <div class="install-or">or</div>
-
-        <div class="code-block">
+          </div>
+          <div id="brew" hidden>
+            <div class="code-block">
           <div class="code-block-header">
             <span class="code-label">homebrew</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre><span class="cmd">brew tap danielmarbach/mnemonic-mcp https://github.com/danielmarbach/mnemonic</span>
+          <pre tabindex="0"><span class="cmd">brew tap danielmarbach/mnemonic-mcp https://github.com/danielmarbach/mnemonic</span>
 <span class="cmd">brew install mnemonic-mcp</span></pre>
         </div>
-
-        <div class="install-or">or</div>
-
-        <div class="code-block">
+          </div>
+          <div id="image" hidden>
+            <div class="code-block">
           <div class="code-block-header">
             <span class="code-label">docker</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre><span class="cmd">docker pull danielmarbach/mnemonic-mcp:latest</span></pre>
+          <pre tabindex="0"><span class="cmd">docker pull danielmarbach/mnemonic-mcp:latest</span></pre>
         </div>
         <p>Pre-built for <code>linux/amd64</code> and <code>linux/arm64</code>. Tagged with the release version and <code>latest</code>.</p>
-        <p>Stable since 1.0: the note format, vault layout, tool surface, and CLI follow semantic versioning. Breaking changes bump the major version and ship with a migration; <code>mnemonic migrate --dry-run</code> previews it.</p>
-
-        <div class="install-or">or build from source</div>
-
-        <div class="code-block">
+          </div>
+          <div id="build" hidden>
+            <div class="code-block">
           <div class="code-block-header">
             <span class="code-label">bash</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre><span class="cmd">npm install</span>
+          <pre tabindex="0"><span class="cmd">npm install</span>
 <span class="cmd">npm run build</span></pre>
         </div>
-      </div>
-
-      <div class="qs-col fade-up">
-        <h3>Claude Code / Cursor config</h3>
-        <div class="code-block">
+          </div>
+            </div>
+          </section>
+          <section>
+            <h3>Connect your MCP client</h3>
+            <div data-switch>
+              <div class="switch" role="group" aria-label="Client configuration">
+            <button type="button" aria-pressed="true" aria-controls="claude">Claude Code / Cursor</button>
+            <button type="button" aria-pressed="false" aria-controls="codex">Codex</button>
+            <button type="button" aria-pressed="false" aria-controls="vscode">VS Code</button>
+            <button type="button" aria-pressed="false" aria-controls="opencode">OpenCode</button>
+            <button type="button" aria-pressed="false" aria-controls="docker">Docker</button>
+          </div>
+          <div id="claude">
+            <div class="code-block">
           <div class="code-block-header">
             <span class="code-label">mcp config (native)</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre>{
+          <pre tabindex="0">{
   <span class="key">"mcpServers"</span>: {
     <span class="key">"mnemonic"</span>: {
       <span class="key">"command"</span>: <span class="str">"npx"</span>,
@@ -1831,35 +472,50 @@
   }
 }</pre>
         </div>
-
-        <h3>Docker alternative</h3>
+          </div>
+          <div id="codex" hidden>
+            <p>Add to <code>~/.codex/config.toml</code> or project-local <code>.codex/config.toml</code>.</p>
         <div class="code-block">
           <div class="code-block-header">
-            <span class="code-label">mcp config (docker)</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <span class="code-label">config.toml</span>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre>{
-  <span class="key">"mcpServers"</span>: {
+          <pre tabindex="0">[mcp_servers.mnemonic]
+command = <span class="str">"npx"</span>
+args = [<span class="str">"@danielmarbach/mnemonic-mcp"</span>]
+
+[mcp_servers.mnemonic.env]
+VAULT_PATH = <span class="str">"/Users/you/mnemonic-vault"</span></pre>
+        </div>
+          </div>
+          <div id="vscode" hidden>
+            <p>Open the command palette and search for <strong>MCP: Open User Configuration</strong>, or edit <code>mcp.json</code> directly, then add the snippet below.</p>
+        <div class="code-block">
+          <div class="code-block-header">
+            <span class="code-label">mcp.json</span>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
+          </div>
+          <pre tabindex="0">{
+  <span class="key">"servers"</span>: {
     <span class="key">"mnemonic"</span>: {
-      <span class="key">"command"</span>: <span class="str">"docker"</span>,
-      <span class="key">"args"</span>: [
-        <span class="str">"compose"</span>, <span class="str">"-f"</span>,
-        <span class="str">"/path/to/mnemonic/compose.yaml"</span>,
-        <span class="str">"run"</span>, <span class="str">"--rm"</span>, <span class="str">"mnemonic"</span>
-      ]
+      <span class="key">"command"</span>: <span class="str">"npx"</span>,
+      <span class="key">"args"</span>: [<span class="str">"@danielmarbach/mnemonic-mcp"</span>],
+      <span class="key">"env"</span>: {
+        <span class="key">"VAULT_PATH"</span>: <span class="str">"/Users/YOU/mnemonic-vault"</span>
+      }
     }
   }
 }</pre>
         </div>
-
-        <h3>OpenCode</h3>
-        <p style="font-size:0.85rem;margin:8px 0 12px">Add to <code>~/.config/opencode/opencode.json</code> or project-local <code>opencode.json</code>.</p>
+          </div>
+          <div id="opencode" hidden>
+            <p>Add to <code>~/.config/opencode/opencode.json</code> or project-local <code>opencode.json</code>.</p>
         <div class="code-block">
           <div class="code-block-header">
             <span class="code-label">opencode.json</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre>{
+          <pre tabindex="0">{
   <span class="key">"$schema"</span>: <span class="str">"https://opencode.ai/config.json"</span>,
   <span class="key">"mcp"</span>: {
     <span class="key">"mnemonic"</span>: {
@@ -1872,45 +528,36 @@
   }
 }</pre>
         </div>
-
-        <h3>Codex</h3>
-        <p style="font-size:0.85rem;margin:8px 0 12px">Add to <code>~/.codex/config.toml</code> or project-local <code>.codex/config.toml</code>.</p>
-        <div class="code-block">
-          <div class="code-block-header">
-            <span class="code-label">config.toml</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
           </div>
-          <pre>[mcp_servers.mnemonic]
-command = <span class="str">"npx"</span>
-args = [<span class="str">"@danielmarbach/mnemonic-mcp"</span>]
-
-[mcp_servers.mnemonic.env]
-VAULT_PATH = <span class="str">"/Users/you/mnemonic-vault"</span></pre>
-        </div>
-
-        <h3>VS Code</h3>
-        <p style="font-size:0.85rem;margin:8px 0 12px">Open the command palette and search for <strong>MCP: Open User Configuration</strong>, or edit <code>mcp.json</code> directly, then add the snippet below.</p>
-        <div class="code-block">
+          <div id="docker" hidden>
+            <div class="code-block">
           <div class="code-block-header">
-            <span class="code-label">mcp.json</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <span class="code-label">mcp config (docker)</span>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre>{
-  <span class="key">"servers"</span>: {
+          <pre tabindex="0">{
+  <span class="key">"mcpServers"</span>: {
     <span class="key">"mnemonic"</span>: {
-      <span class="key">"command"</span>: <span class="str">"npx"</span>,
-      <span class="key">"args"</span>: [<span class="str">"@danielmarbach/mnemonic-mcp"</span>],
-      <span class="key">"env"</span>: {
-        <span class="key">"VAULT_PATH"</span>: <span class="str">"/Users/YOU/mnemonic-vault"</span>
-      }
+      <span class="key">"command"</span>: <span class="str">"docker"</span>,
+      <span class="key">"args"</span>: [
+        <span class="str">"compose"</span>, <span class="str">"-f"</span>,
+        <span class="str">"/path/to/mnemonic/compose.yaml"</span>,
+        <span class="str">"run"</span>, <span class="str">"--rm"</span>, <span class="str">"mnemonic"</span>
+      ]
     }
   }
 }</pre>
         </div>
-      </div>
-    </div>
-
-    <div class="config-table-wrap fade-up">
+          </div>
+              <p>Replace the example paths with your own, then restart your MCP client.</p>
+            </div>
+          </section>
+        </div>
+        <div class="config">
+          <details>
+          <summary>Environment variables and provider settings</summary>
+          <div class="more">
+            <div class="table-wrap" tabindex="0">
       <table class="config-table">
         <thead>
           <tr>
@@ -1985,8 +632,13 @@ VAULT_PATH = <span class="str">"/Users/you/mnemonic-vault"</span></pre>
     </div>
     <p>Provider configuration is read from the process environment only. API keys are never stored in notes, embedding records, vault config, or git. Ollama keeps projection text local; OpenAI-compatible cloud proxies, native OpenAI, and Gemini send projection text to the configured external endpoint. Document-source attachments send each chunk's text (content plus heading ancestry and source path) to the configured embedding provider.</p>
     <p>After changing <code>EMBED_PROVIDER</code>, <code>EMBED_MODEL</code>, <code>EMBED_DIMENSIONS</code>, or endpoint semantics behind the same model alias, call the <code>sync</code> MCP tool with <code>force: true</code>. Incompatible embeddings are skipped rather than compared across vector spaces.</p>
-    <p>The main vault's <code>~/mnemonic-vault/config.json</code> holds machine-local settings you can edit by hand. Two fields are user-tunable:</p>
-    <div class="config-table-wrap fade-up" style="margin-top:16px">
+          </div>
+        </details>
+          <details>
+          <summary>Vault configuration and upgrades</summary>
+          <div class="more">
+            <p>The main vault's <code>~/mnemonic-vault/config.json</code> holds machine-local settings you can edit by hand. Two fields are user-tunable:</p>
+    <div class="table-wrap" tabindex="0">
       <table class="config-table">
         <thead>
           <tr>
@@ -2009,29 +661,31 @@ VAULT_PATH = <span class="str">"/Users/you/mnemonic-vault"</span></pre>
         </tbody>
       </table>
     </div>
-    <p style="margin-top:16px"><code>projectMemoryPolicies</code> and <code>projectIdentityOverrides</code> are written automatically by MCP tools. You do not need to edit them by hand.</p>
-    <div class="code-block fade-up" style="margin-top:16px">
+    <p><code>projectMemoryPolicies</code> and <code>projectIdentityOverrides</code> are written automatically by MCP tools. You do not need to edit them by hand.</p>
+    <div class="code-block">
       <div class="code-block-header">
         <span class="code-label">~/mnemonic-vault/config.json</span>
-        <button class="copy-btn" onclick="copyCode(this)">copy</button>
+        <button type="button" class="copy-btn" data-copy>Copy</button>
       </div>
-      <pre>{
+      <pre tabindex="0">{
   <span class="key">"reindexEmbedConcurrency"</span>: <span class="num">8</span>,
   <span class="key">"mutationPushMode"</span>: <span class="str">"none"</span>
 }</pre>
     </div>
-
-    <div class="agent-snippet fade-up" style="margin-top:24px">
-      <h3>Search another repository's docs without copying them</h3>
-      <p>Attach an external repo and its markdown documentation becomes searchable alongside your memories. mnemonic reads the files, finds the right page for your question, and can return the exact section when you need the source text. It matches by meaning, not just by the words the docs use, so a question phrased differently from the documentation still lands on the right section. Nothing is written back to that repository.</p>
+            <p>Stable since 1.0: the note format, vault layout, tool surface, and CLI follow semantic versioning. Breaking changes bump the major version and ship with a migration; <code>mnemonic migrate --dry-run</code> previews it.</p>
+          </div>
+        </details>
+          <details>
+          <summary>Search another repository’s documentation</summary>
+          <div class="more">
+            <p>Attach an external repo and its markdown documentation becomes searchable alongside your memories. mnemonic reads the files, finds the right page for your question, and can return the exact section when you need the source text. It matches by meaning, not just by the words the docs use, so a question phrased differently from the documentation still lands on the right section. Nothing is written back to that repository.</p>
       <p>Give mnemonic the local path to the repo, then narrow which files count as documentation when the defaults aren't right for you:</p>
-    </div>
-    <div class="code-block fade-up" style="margin-top:16px">
+            <div class="code-block">
       <div class="code-block-header">
         <span class="code-label">attach a documentation source</span>
-        <button class="copy-btn" onclick="copyCode(this)">copy</button>
+        <button type="button" class="copy-btn" data-copy>Copy</button>
       </div>
-      <pre>{
+      <pre tabindex="0">{
   <span class="key">"cwd"</span>: <span class="str">"/path/to/your/project"</span>,
   <span class="key">"localPath"</span>: <span class="str">"/path/to/external/repo"</span>,
   <span class="key">"kind"</span>: <span class="str">"document-source"</span>,
@@ -2040,7 +694,7 @@ VAULT_PATH = <span class="str">"/Users/you/mnemonic-vault"</span></pre>
   <span class="key">"exclude"</span>: [<span class="str">"**/CHANGELOG.md"</span>]
 }</pre>
     </div>
-    <div class="config-table-wrap fade-up" style="margin-top:16px">
+    <div class="table-wrap" tabindex="0">
       <table class="config-table">
         <thead>
           <tr>
@@ -2073,98 +727,211 @@ VAULT_PATH = <span class="str">"/Users/you/mnemonic-vault"</span></pre>
         </tbody>
       </table>
     </div>
-    <p style="font-size:0.875rem;color:var(--text-dim);margin:14px 0 0">After attaching, run a quick <code style="font-family:JetBrains Mono,monospace;font-size:0.85em;color:var(--cyan-lt)">sync</code> to index the current revision. The same attachment also works with another repository's mnemonic notes. Keep them read-only by default, or mark them writable so memories can flow both ways. The README covers every option for both kinds.</p>
-
-    <div class="agent-snippet fade-up">
-      <h3>No system prompt required</h3>
-      <p>Mnemonic's tools are self-describing. Each includes "use when" and "do not use when" guidance, behavioral annotations, and typed schemas. Most models can use them correctly from tool metadata alone.</p>
-      <p>For memory-tool protocol guidance, use <code style="font-family:JetBrains Mono,monospace;font-size:0.85em;color:var(--cyan-lt)">mnemonic-workflow-hint</code>. For structured task execution guidance, use <code style="font-family:JetBrains Mono,monospace;font-size:0.85em;color:var(--cyan-lt)">mnemonic-rpi-workflow</code>.</p>
+    <p>After attaching, run a quick <code>sync</code> to index the current revision. The same attachment also works with another repository's mnemonic notes. Keep them read-only by default, or mark them writable so memories can flow both ways. The README covers every option for both kinds.</p>
+          </div>
+        </details>
+          <details>
+          <summary>Agent instructions and bundled skills</summary>
+          <div class="more">
+            <p>Mnemonic's tools are self-describing. Each includes "use when" and "do not use when" guidance, behavioral annotations, and typed schemas. Most models can use them correctly from tool metadata alone.</p>
+      <p>For memory-tool protocol guidance, use <code>mnemonic-workflow-hint</code>. For structured task execution guidance, use <code>mnemonic-rpi-workflow</code>.</p>
       <p>The bundled skills are also served over the MCP Skills extension, so clients that support it can read them from the running server. They always match the installed version. For clients that only load skills from disk, install them with the helper below.</p>
-    </div>
-
-    <div class="code-block fade-up" style="margin-top:24px">
+            <div class="code-block">
       <div class="code-block-header">
         <span class="code-label">bash</span>
-        <button class="copy-btn" onclick="copyCode(this)">copy</button>
+        <button type="button" class="copy-btn" data-copy>Copy</button>
       </div>
-      <pre><span class="cmt"># Install bundled skills into Claude + OpenCode skill directories</span>
+      <pre tabindex="0"><span class="cmt"># Install bundled skills into Claude + OpenCode skill directories</span>
 <span class="cmd">mnemonic-install-skills --target all --mode copy</span>
 
 <span class="cmt"># Refresh installed copies after upgrading mnemonic</span>
 <span class="cmd">mnemonic-install-skills --target all --mode copy --update</span></pre>
     </div>
-  </div>
-</section>
+          </div>
+        </details>
+        </div>
+      </div>
+    </section>
 
-<!-- ── CLI ── -->
-<div class="divider"></div>
-<section id="cli">
-  <svg class="section-art" width="480" height="480" viewBox="0 0 480 480" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <defs>
-      <marker id="cli-arr-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-        <polyline points="0,1.5 8,5 0,8.5" stroke="#4ade80" stroke-width="1.5" fill="none"/>
-      </marker>
-      <marker id="cli-arr-c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-        <polyline points="0,1.5 8,5 0,8.5" stroke="#06b6d4" stroke-width="1.5" fill="none"/>
-      </marker>
-    </defs>
-    <!-- Source file (MEMORY.md) -->
-    <rect x="52" y="148" width="128" height="184" rx="5" stroke="#4ade80" stroke-width="1.2" fill="none"/>
-    <!-- Folded corner detail -->
-    <polyline points="148,148 180,148 180,172 148,172 148,148" stroke="#4ade80" stroke-width="0.8" fill="none"/>
-    <line x1="148" y1="148" x2="180" y2="172" stroke="#4ade80" stroke-width="0.8"/>
-    <!-- ## Section heading lines (bold = H2, thin = body) -->
-    <line x1="70" y1="190" x2="160" y2="190" stroke="#4ade80" stroke-width="1.6"/>
-    <line x1="70" y1="205" x2="148" y2="205" stroke="#4ade80" stroke-width="0.5"/>
-    <line x1="70" y1="215" x2="153" y2="215" stroke="#4ade80" stroke-width="0.5"/>
-    <line x1="70" y1="237" x2="160" y2="237" stroke="#4ade80" stroke-width="1.6"/>
-    <line x1="70" y1="252" x2="143" y2="252" stroke="#4ade80" stroke-width="0.5"/>
-    <line x1="70" y1="262" x2="150" y2="262" stroke="#4ade80" stroke-width="0.5"/>
-    <line x1="70" y1="284" x2="160" y2="284" stroke="#4ade80" stroke-width="1.6"/>
-    <line x1="70" y1="299" x2="140" y2="299" stroke="#4ade80" stroke-width="0.5"/>
-    <line x1="70" y1="309" x2="147" y2="309" stroke="#4ade80" stroke-width="0.5"/>
-    <!-- Branch stem from file right edge to hub -->
-    <line x1="180" y1="240" x2="248" y2="240" stroke="#06b6d4" stroke-width="1.2"/>
-    <!-- Three branch lines from hub to notes -->
-    <path d="M 248,240 L 248,175 L 308,175" stroke="#06b6d4" stroke-width="1" fill="none" marker-end="url(#cli-arr-c)"/>
-    <line x1="248" y1="240" x2="308" y2="240" stroke="#06b6d4" stroke-width="1" marker-end="url(#cli-arr-c)"/>
-    <path d="M 248,240 L 248,305 L 308,305" stroke="#06b6d4" stroke-width="1" fill="none" marker-end="url(#cli-arr-c)"/>
-    <!-- Note card 1 -->
-    <rect x="318" y="148" width="110" height="54" rx="4" stroke="#4ade80" stroke-width="1.1" fill="none"/>
-    <line x1="332" y1="165" x2="414" y2="165" stroke="#4ade80" stroke-width="1.4"/>
-    <line x1="332" y1="178" x2="404" y2="178" stroke="#4ade80" stroke-width="0.5"/>
-    <line x1="332" y1="188" x2="408" y2="188" stroke="#4ade80" stroke-width="0.5"/>
-    <!-- Note card 2 -->
-    <rect x="318" y="213" width="110" height="54" rx="4" stroke="#06b6d4" stroke-width="1.1" fill="none"/>
-    <line x1="332" y1="230" x2="414" y2="230" stroke="#06b6d4" stroke-width="1.4"/>
-    <line x1="332" y1="243" x2="400" y2="243" stroke="#06b6d4" stroke-width="0.5"/>
-    <line x1="332" y1="253" x2="406" y2="253" stroke="#06b6d4" stroke-width="0.5"/>
-    <!-- Note card 3 -->
-    <rect x="318" y="278" width="110" height="54" rx="4" stroke="#4ade80" stroke-width="1.1" fill="none"/>
-    <line x1="332" y1="295" x2="414" y2="295" stroke="#4ade80" stroke-width="1.4"/>
-    <line x1="332" y1="308" x2="398" y2="308" stroke="#4ade80" stroke-width="0.5"/>
-    <line x1="332" y1="318" x2="404" y2="318" stroke="#4ade80" stroke-width="0.5"/>
-    <!-- Faint hub dot -->
-    <circle cx="248" cy="240" r="3" stroke="#06b6d4" stroke-width="1" fill="none"/>
-    <!-- Faint label line under file: MEMORY.md -->
-    <line x1="86" y1="346" x2="146" y2="346" stroke="#4ade80" stroke-width="0.5"/>
-  </svg>
-  <div class="container">
-    <div class="section-label">CLI</div>
-    <h2 class="section-title">Commands for your terminal.</h2>
-    <p class="section-desc">Vault maintenance and onboarding without an MCP client. Run them directly from the shell.</p>
+    <section id="tools" class="band tinted">
+      <div class="wrap">
+        <h2>MCP tools.</h2>
+        <p class="description">Explore the 28 tools your assistant can use. Open a tool for details.</p>
+        <div class="tool-browser">
+          <div class="filters">
+            <label for="search">Find a tool</label>
+            <input id="search" type="search" placeholder="Search tools…" autocomplete="off">
+            <label for="category">Category</label>
+            <select id="category">
+              <option value="">All categories</option>
+              <option>Capture &amp; Retrieve</option>
+              <option>Knowledge Graph</option>
+              <option>Project Context</option>
+              <option>Attachments</option>
+              <option>Vault Operations</option>
+            </select>
+          </div>
+          <div class="catalog">
+            <p role="status" id="count"></p>
+            <section>
+              <h3>Capture &amp; Retrieve</h3>
+              <details>
+                <summary><code>remember</code><span>Save something worth keeping</span></summary>
+                <p>Tell the AI what to remember: a decision, a pattern, or a gotcha. Stores it in your project or personal vault and links it to the current context.</p>
+              </details>
+              <details>
+                <summary><code>recall</code><span>Ask what you've previously learned - or how it evolved</span></summary>
+                <p>Finds the most relevant notes for any question. With cwd, the default applies project-anchored precision: project memories surface first, curated and strongly matching global notes still appear, and weak global noise is gated (pass scope: &quot;all&quot; for everything). Without cwd only the global vault is searched (the response says so); explicit scope &quot;global&quot; reads the main vault. Results show each note&#39;s summary and the passage that best matches the question; get returns the full note, or pass detail: &quot;full&quot; to inline bodies. Temporal mode shows how a note changed over time, and optional recall evidence gives a short plain-language reason for each result. Document-source attachments contribute documentChunks alongside memory results.</p>
+              </details>
+              <details>
+                <summary><code>update</code><span>Correct or expand a memory</span></summary>
+                <p>Edit an existing note's content, title, or tags. Keep your memory base current instead of letting outdated notes pile up alongside fresh ones.</p>
+              </details>
+              <details>
+                <summary><code>forget</code><span>Remove something no longer useful</span></summary>
+                <p>Permanently deletes a note and removes its connections. This cannot be undone, so use it for notes you no longer need.</p>
+              </details>
+              <details>
+                <summary><code>get</code><span>Pull up a specific note</span></summary>
+                <p>Retrieve a note directly by its ID when you already know which note you need. It also resolves doc: and chunk: handles for exact document content from indexed document-source attachments.</p>
+              </details>
+              <details>
+                <summary><code>list</code><span>See all memories for a project or tag</span></summary>
+                <p>Browse what's stored. Filter by project, tag, or location to take inventory before starting work. Results come 50 per page with a cursor for the next page.</p>
+              </details>
+              <details>
+                <summary><code>recent_memories</code><span>Pick up where you left off</span></summary>
+                <p>Shows the most recently touched notes. Use it at the start of a session to restore context without remembering what you were doing.</p>
+              </details>
+              <details>
+                <summary><code>discover_tags</code><span>Suggest canonical tags for a note</span></summary>
+                <p>Suggests canonical tags for a specific note before you create a memory. Pass note context such as a title or content snippet to get compact, relevant suggestions; use browse mode only when you intentionally want broader inventory output.</p>
+              </details>
+            </section>
+            <section>
+              <h3>Knowledge Graph</h3>
+              <details>
+                <summary><code>relate</code><span>Connect two memories</span></summary>
+                <p>Mark how two notes relate: one may explain another, provide an example, or supersede it. The relationships form a navigable knowledge graph.</p>
+              </details>
+              <details>
+                <summary><code>unrelate</code><span>Break a connection between memories</span></summary>
+                <p>Removes the link between two notes without deleting either one. Useful when a connection no longer makes sense after things have evolved.</p>
+              </details>
+              <details>
+                <summary><code>memory_graph</code><span>See how your memories are connected</span></summary>
+                <p>Shows all the links between notes as a map. Useful for spotting clusters of related knowledge or finding notes that have drifted out of context.</p>
+              </details>
+              <details>
+                <summary><code>consolidate</code><span>Clean up overlapping notes</span></summary>
+                <p>Finds notes that cover the same ground and helps you turn them into a clearer lasting memory. Classifies overlap (lineage, duplicate-pressure, unique-evidence-risk, supersession-pressure) and surfaces maintenance warnings. Keep details that still matter; choose whether originals are deleted or kept for traceability.</p>
+              </details>
+            </section>
+            <section>
+              <h3>Project Context</h3>
+              <details>
+                <summary><code>detect_project</code><span>Check which project this folder belongs to</span></summary>
+                <p>Uses the git remote URL to give every project a stable identity across your laptop, a colleague's machine, and CI, whether it was cloned over SSH or HTTPS.</p>
+              </details>
+              <details>
+                <summary><code>project_memory_summary</code><span>What does mnemonic know about this project?</span></summary>
+                <p>Get a quick orientation with themes, anchor notes, maintenance warnings, and guidance on which notes to read first.</p>
+              </details>
+              <details>
+                <summary><code>where_is_memory</code><span>Find where a specific note lives</span></summary>
+                <p>Tells you whether a note lives in your personal vault or alongside the project's code, and shows exactly where it is on disk.</p>
+              </details>
+              <details>
+                <summary><code>move_memory</code><span>Move a note from personal to project (or back)</span></summary>
+                <p>Move a note between your private memory and the project's shared memory without losing the context that makes it useful later.</p>
+              </details>
+              <details>
+                <summary><code>get_project_identity</code><span>See this project's identity</span></summary>
+                <p>Shows which git remote identifies the project and whether you have overridden it, for example to point at an upstream fork instead of your copy.</p>
+              </details>
+              <details>
+                <summary><code>set_project_identity</code><span>Change which remote defines this project</span></summary>
+                <p>Useful for forks: point mnemonic at 'upstream' instead of 'origin' so your notes stay tied to the canonical project, not just your copy of it.</p>
+              </details>
+              <details>
+                <summary><code>get_project_memory_policy</code><span>Check default memory and protected-branch behavior</span></summary>
+                <p>Shows this project's saved memory policy and the values actually in force: where new memories go by default, plus how protected branches are handled for automatic project-vault commits.</p>
+              </details>
+              <details>
+                <summary><code>set_project_memory_policy</code><span>Set default memory and protected-branch behavior</span></summary>
+                <p>Set per-project policy once: where memories go by default, and whether protected branches should ask, block, or allow automatic project-vault commits. Each setting is independent and can be cleared again.</p>
+              </details>
+            </section>
+            <section>
+              <h3>Attachments</h3>
+              <details>
+                <summary><code>add_attachment</code><span>Add a federated knowledge source</span></summary>
+                <p>Link an external repository as a read-only or writable knowledge source. Supports branch pinning, sub-vault selection, and write-through for cross-repo memory. Use kind: document-source to index markdown files as read-only document retrieval sources.</p>
+              </details>
+              <details>
+                <summary><code>remove_attachment</code><span>Remove a federated knowledge source</span></summary>
+                <p>Remove a linked repository by its project slug. This stops recall and summaries from including that external vault.</p>
+              </details>
+              <details>
+                <summary><code>list_attachments</code><span>See all linked repositories</span></summary>
+                <p>List every attachment for the current project with its path, branch, and note count. Useful for auditing which repos are feeding into your project memory.</p>
+              </details>
+              <details>
+                <summary><code>set_attachment_enabled</code><span>Toggle an attachment on or off</span></summary>
+                <p>Temporarily turn an attachment on or off without deleting its configuration. Good for pausing noisy or currently irrelevant repos.</p>
+              </details>
+              <details>
+                <summary><code>set_attachment_branch</code><span>Change the attachment branch</span></summary>
+                <p>Switch which branch an attachment reads from. Useful when you want to follow a release branch or a feature branch instead of main.</p>
+              </details>
+            </section>
+            <section>
+              <h3>Vault Operations</h3>
+              <details>
+                <summary><code>sync</code><span>Keep memories in sync across machines</span></summary>
+                <p>Keeps one machine from feeling behind another. It pulls in shared notes, sends up your changes, and refreshes search if this machine is missing pieces. Also indexes document-source attachments from a pinned git revision. Use force if search feels out of date after a bigger change.</p>
+              </details>
+              <details>
+                <summary><code>list_migrations</code><span>Check if your vault needs updating</span></summary>
+                <p>Shows whether any format changes are pending for your vault. Run this after updating mnemonic to see what needs to be applied.</p>
+              </details>
+              <details>
+                <summary><code>execute_migration</code><span>Update your vault to the latest format</span></summary>
+                <p>Applies a format change to your notes. Includes a preview mode so you can see exactly what will change before anything is written.</p>
+              </details>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
 
-    <div class="quickstart-grid fade-up" style="margin-top:48px;gap:40px">
-
-      <div class="qs-col">
+    <section id="cli" class="band">
+      <div class="wrap">
+        <svg class="section-art import-art" viewBox="48 144 384 192" aria-hidden="true">
+          <path d="M57 148h91l32 28v151q0 5-5 5H57q-5 0-5-5V153q0-5 5-5Zm91 0v28h32"/>
+          <path d="M70 190h90m-90 15h78m-78 10h83M70 237h90m-90 15h73m-73 10h80M70 284h90m-90 15h70m-70 10h77"/>
+          <path d="M180 240h128m-60 0v-53q0-12 12-12h48m-60 65v53q0 12 12 12h48"/>
+          <circle cx="248" cy="240" r="4" fill="currentColor"/>
+          <g id="import-note">
+            <path d="m301 168 7 7-7 7"/>
+            <rect x="318" y="148" width="110" height="54" rx="5"/>
+            <path d="M332 165h82m-82 13h72m-72 10h76"/>
+          </g>
+          <use href="#import-note" y="65"/>
+          <use href="#import-note" y="130"/>
+        </svg>
+        <h2>From the command line.</h2>
+        <p class="description">Migrate your vaults or import existing memories without an MCP client.</p>
+        <div class="commands">
+          <div class="qs-col">
         <h3>mnemonic migrate</h3>
-        <p style="color:var(--text-dim);font-size:0.9rem;margin-bottom:16px">Apply pending schema migrations to your vaults. Always preview with <code>--dry-run</code> first. Failed runs roll staged writes back automatically.</p>
+        <p>Apply pending schema migrations to your vaults. Always preview with <code>--dry-run</code> first. Failed runs roll staged writes back automatically.</p>
         <div class="code-block">
           <div class="code-block-header">
             <span class="code-label">bash</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre><span class="cmt"># Preview what would change</span>
+          <pre tabindex="0"><span class="cmt"># Preview what would change</span>
 <span class="cmd">mnemonic migrate --dry-run</span>
 
 <span class="cmt"># Apply and auto-commit</span>
@@ -2180,13 +947,13 @@ VAULT_PATH = <span class="str">"/Users/you/mnemonic-vault"</span></pre>
 
       <div class="qs-col">
         <h3>mnemonic import-claude-memory</h3>
-        <p style="color:var(--text-dim);font-size:0.9rem;margin-bottom:16px">Import <a href="https://docs.anthropic.com/en/docs/claude-code/memory" style="color:var(--cyan-lt);text-decoration:none" target="_blank" rel="noopener">Claude Code auto-memory</a> into your vault. Each <code>##</code> heading in <code>~/.claude/projects/&lt;project&gt;/memory/*.md</code> becomes a separate mnemonic note that you can search with <code>recall</code>. Duplicate titles are skipped, so it is safe to re-run.</p>
+        <p>Import <a href="https://docs.anthropic.com/en/docs/claude-code/memory" target="_blank" rel="noopener">Claude Code auto-memory</a> into your vault. Each <code>##</code> heading in <code>~/.claude/projects/&lt;project&gt;/memory/*.md</code> becomes a separate mnemonic note that you can search with <code>recall</code>. Duplicate titles are skipped, so it is safe to re-run.</p>
         <div class="code-block">
           <div class="code-block-header">
             <span class="code-label">bash</span>
-            <button class="copy-btn" onclick="copyCode(this)">copy</button>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre><span class="cmt"># Preview what would be imported</span>
+          <pre tabindex="0"><span class="cmt"># Preview what would be imported</span>
 <span class="cmd">mnemonic import-claude-memory --dry-run</span>
 
 <span class="cmt"># Import for the current project</span>
@@ -2198,160 +965,14 @@ VAULT_PATH = <span class="str">"/Users/you/mnemonic-vault"</span></pre>
 <span class="cmt"># Then ask your MCP client to run the sync tool to embed and push</span></pre>
         </div>
       </div>
-
-    </div>
-  </div>
-</section>
-
-<!-- ── Dogfooding ── -->
-<div class="divider"></div>
-<section id="dogfooding">
-  <svg class="section-art" width="480" height="480" viewBox="0 0 480 480" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <defs>
-      <marker id="dog-ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-        <polyline points="0,1 9,5 0,9" stroke="#4ade80" stroke-width="1.5" fill="none"/>
-      </marker>
-      <marker id="dog-ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-        <polyline points="0,1 9,5 0,9" stroke="#06b6d4" stroke-width="1.5" fill="none"/>
-      </marker>
-    </defs>
-    <!-- Outer circular arrow: clockwise 300°, r=170, start=top (240,70), end≈(93,155) -->
-    <path d="M 240,70 A 170,170 0 1 1 93,155" stroke="#4ade80" stroke-width="1.5" fill="none" marker-end="url(#dog-ag)"/>
-    <!-- Inner circular arrow: counterclockwise 260°, r=115, start=top (240,125), end≈(350,258) -->
-    <path d="M 240,125 A 115,115 0 1 0 350,258" stroke="#06b6d4" stroke-width="1" fill="none" stroke-dasharray="6 4" marker-end="url(#dog-ac)"/>
-    <!-- Faint outermost ring -->
-    <circle cx="240" cy="240" r="210" stroke="#4ade80" stroke-width="0.4" stroke-dasharray="3 9"/>
-    <!-- Center dot -->
-    <circle cx="240" cy="240" r="6" stroke="#4ade80" stroke-width="1.5"/>
-    <circle cx="240" cy="240" r="20" stroke="#4ade80" stroke-width="0.5" stroke-dasharray="3 5"/>
-  </svg>
-  <div class="container">
-    <div class="section-label">Dogfooding</div>
-    <h2 class="section-title">mnemonic remembers its own decisions.</h2>
-    <p class="section-desc">The project stores its design log in its own <code style="font-family:JetBrains Mono,monospace;font-size:0.9em;color:var(--cyan-lt)">.mnemonic/</code> vault. Every architectural call and deliberate trade-off lives there as a real note, captured through the MCP tools while building the project.</p>
-
-    <div class="dogfood-grid">
-
-      <div class="dogfood-card fade-up">
-        <div class="dogfood-card-top">
-          <div class="dogfood-meta">
-            <span class="dogfood-tag">workflow</span>
-            <span class="dogfood-tag">orientation</span>
-            <span class="dogfood-tag">decision</span>
-          </div>
-          <div class="dogfood-id">phase-2-design-workflow-hint-first-working-state-continuity-07153fcb</div>
-        </div>
-        <h3 class="dogfood-title">Orientation before recovery</h3>
-        <div class="dogfood-body">
-          <p><strong>Call <code>project_memory_summary</code> first for orientation</strong>, then recover working state. The <code>mnemonic-workflow-hint</code> prompt establishes this order explicitly so agents orient on project context before diving into temporary-note recovery.</p>
-          <p><strong>Temporary notes are scaffolding, not permanent knowledge.</strong> When finished work stabilizes, keep the useful outcome, preserve details future work may need, and remove scaffolding when safe. The working-state section in <code>project_memory_summary</code> surfaces WIP notes so agents can resume without searching.</p>
-        </div>
-        <div class="dogfood-footer">
-          <span class="dogfood-rel">relates to 3 other notes</span>
-          <span class="dogfood-date">Apr 5, 2026</span>
         </div>
       </div>
+    </section>
+  </main>
 
-      <div class="dogfood-card fade-up">
-        <div class="dogfood-card-top">
-          <div class="dogfood-meta">
-            <span class="dogfood-tag">recall</span>
-            <span class="dogfood-tag">architecture</span>
-            <span class="dogfood-tag">decision</span>
-          </div>
-          <div class="dogfood-id">recall-heuristic-instead-of-full-dynamic-context-12324717</div>
-        </div>
-        <h3 class="dogfood-title">Recall heuristic instead of full dynamic context loading</h3>
-        <div class="dogfood-body">
-          <p>Do not implement the full runtime project-context loading/unloading architecture yet. Implement a lightweight recall heuristic instead: when <code>scope</code> is <code>all</code>, prefer current-project matches first and widen to global matches only if needed to fill the limit.</p>
-          <p>Rationale: this captures most of the practical benefit without introducing cache lifecycle, invalidation, active-project state, or long-lived runtime complexity. Keep the broader dynamic-loading plan as a future scaling option.</p>
-        </div>
-        <div class="dogfood-footer">
-          <span class="dogfood-rel">scaling</span>
-          <span class="dogfood-date">Mar 8, 2026</span>
-        </div>
-      </div>
-
-      <div class="dogfood-card fade-up">
-        <div class="dogfood-card-top">
-          <div class="dogfood-meta">
-            <span class="dogfood-tag">architecture</span>
-            <span class="dogfood-tag">performance</span>
-            <span class="dogfood-tag">decision</span>
-          </div>
-          <div class="dogfood-id">active-session-project-cache-single-in-memory-vault-cache-pe-7463f124</div>
-        </div>
-        <h3 class="dogfood-title">Active session project cache</h3>
-        <div class="dogfood-body">
-          <p>A module-level singleton in <code>src/cache.ts</code> caches notes, embeddings, and projections per vault for the duration of the MCP session. Notes and embeddings are co-loaded in a single <code>Promise.all()</code> pass on first access, so both are always warm after one I/O round trip.</p>
-          <p>The cache is keyed by project ID and invalidated on every write-path tool. All cache functions are fail-soft: errors return <code>undefined</code> and callers fall back to direct storage. Instrumented with <code>[cache:hit/miss/build/invalidate/fallback]</code> events and per-tool timing.</p>
-        </div>
-        <div class="dogfood-footer">
-          <span class="dogfood-rel">relates to recall-heuristic, enrichment-layer-design</span>
-          <span class="dogfood-date">Mar 25, 2026</span>
-        </div>
-      </div>
-
-      <div class="dogfood-card fade-up">
-        <div class="dogfood-card-top">
-          <div class="dogfood-meta">
-            <span class="dogfood-tag">architecture</span>
-            <span class="dogfood-tag">design</span>
-            <span class="dogfood-tag">decision</span>
-          </div>
-          <div class="dogfood-id">enrichment-layer-design-provenance-temporal-recall-projectio-7af26f06</div>
-        </div>
-        <h3 class="dogfood-title">Enrichment layer design: provenance, temporal recall, projections, and relationship expansion</h3>
-        <div class="dogfood-body">
-          <p>Recall combines bounded semantic, lexical, and relationship signals while preserving provenance, confidence metadata, projection-based embeddings, and compact temporal history. Exact wording is always available as a rescue channel, words deep in a note body reach fusion through a full-text channel, and relationship expansion remains bounded and semantic-conditioned.</p>
-          <p>Rank fusion and priors stay bounded; failures degrade gracefully to useful basic results.</p>
-        </div>
-        <div class="dogfood-footer">
-          <span class="dogfood-rel">relates to session-cache, role-heuristics</span>
-          <span class="dogfood-date">Mar 28, 2026</span>
-        </div>
-      </div>
-
-      <div class="dogfood-card fade-up">
-        <div class="dogfood-card-top">
-          <div class="dogfood-meta">
-            <span class="dogfood-tag">design</span>
-            <span class="dogfood-tag">temporal</span>
-            <span class="dogfood-tag">phase-8</span>
-          </div>
-          <div class="dogfood-id">temporal-interpretation-strategy-f8573d1d</div>
-        </div>
-        <h3 class="dogfood-title">Temporal Interpretation Strategy</h3>
-        <div class="dogfood-body">
-          <p>Temporal mode now explains <em>what kind</em> of change happened, not just that one occurred. Each history entry is classified into one of eight semantic categories: create, refine, expand, clarify, connect, restructure, reverse, or unknown. It uses structural signals such as the additions/deletions ratio, churn, relationship changes, and commit message prefixes.</p>
-          <p>Classification is language-independent. Conservative thresholds prefer <code>unknown</code> over misclassification. Raw diffs are intentionally excluded from default output.</p>
-        </div>
-        <div class="dogfood-footer">
-          <span class="dogfood-rel">relates to enrichment-layer-design</span>
-          <span class="dogfood-date">Mar 28, 2026</span>
-        </div>
-      </div>
-
-    </div>
-
-    <div class="dogfood-cta fade-up">
-      <p>Every architectural call, trade-off, and lesson is committed to the repo inside <code>.mnemonic/notes/</code> as plain markdown. Open the folder and read the notes directly.</p>
-      <a href="https://github.com/danielmarbach/mnemonic/tree/main/.mnemonic/notes" class="btn btn-ghost" target="_blank" rel="noopener" style="margin-top:16px;display:inline-flex">
-        Browse the decision log on GitHub
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-left:4px"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-      </a>
-    </div>
-
-  </div>
-</section>
-
-<!-- ── Footer ── -->
-<footer>
-  <div class="container">
-    <div class="footer-inner">
-      <div class="footer-brand">
-        <strong>mnemonic</strong>, MIT License, by danielmarbach
-      </div>
+  <footer>
+    <div class="wrap">
+      <span><strong>mnemonic</strong> by danielmarbach · MIT License</span>
       <ul class="footer-links">
         <li><a href="https://github.com/danielmarbach/mnemonic" target="_blank" rel="noopener">GitHub</a></li>
         <li><a href="https://github.com/danielmarbach/mnemonic/blob/main/README.md" target="_blank" rel="noopener">Docs</a></li>
@@ -2359,44 +980,7 @@ VAULT_PATH = <span class="str">"/Users/you/mnemonic-vault"</span></pre>
         <li><a href="https://github.com/danielmarbach/mnemonic/blob/main/LICENSE" target="_blank" rel="noopener">License</a></li>
       </ul>
     </div>
-  </div>
-</footer>
-
-<script>
-  // ── Fade-in on scroll ──
-  const observer = new IntersectionObserver((entries) => {
-    entries.forEach((entry, i) => {
-      if (entry.isIntersecting) {
-        const el = entry.target;
-        const delay = el.dataset.delay || 0;
-        setTimeout(() => el.classList.add('visible'), delay);
-        observer.unobserve(el);
-      }
-    });
-  }, { threshold: 0.1, rootMargin: '0px 0px -40px 0px' });
-
-  document.querySelectorAll('.fade-up').forEach((el, i) => {
-    // Stagger sibling cards
-    const parent = el.parentElement;
-    const siblings = [...parent.querySelectorAll(':scope > .fade-up')];
-    const idx = siblings.indexOf(el);
-    if (idx > 0) el.dataset.delay = idx * 80;
-    observer.observe(el);
-  });
-
-  // ── Copy button ──
-  function copyCode(btn) {
-    const pre = btn.closest('.code-block').querySelector('pre');
-    const text = pre.innerText;
-    navigator.clipboard.writeText(text).then(() => {
-      btn.textContent = 'copied!';
-      btn.classList.add('copied');
-      setTimeout(() => {
-        btn.textContent = 'copy';
-        btn.classList.remove('copied');
-      }, 2000);
-    });
-  }
-</script>
+  </footer>
+  <div id="feedback" role="status"></div>
 </body>
 </html>
