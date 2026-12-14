@@ -76,7 +76,7 @@
     "eslint-config-prettier": "10.2.0",
     "eslint-plugin-prettier": "5.5.7",
     "lint-staged": "^17.0.5",
-    "prettier": "3.10.2",
+    "prettier": "3.10.3",
     "simple-git-hooks": "^2.13.1",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript-7": "npm:typescript@^7.0.2",
