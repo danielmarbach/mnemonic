@@ -2,6 +2,7 @@ import { z } from "zod";
 import { performance } from "perf_hooks";
 import path from "path";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import type { Note } from "../storage.js";
 import { hasNoteContent } from "../storage.js";
@@ -110,9 +111,9 @@ export function registerGetTool(server: McpServer, ctx: ServerContext): void {
       }),
       outputSchema: GetResultSchema,
     },
-    async ({ ids, cwd, includeRelationships }) => {
+    async ({ ids, cwd, includeRelationships }, requestCtx) => {
       const t0Get = performance.now();
-      await ensureBranchSynced(ctx, cwd);
+      await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
 
       const project = await resolveProject(ctx, cwd);
       const found: GetResult["notes"] = [];

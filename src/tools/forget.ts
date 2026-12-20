@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import {
   EntityRefSchema,
@@ -83,7 +84,7 @@ export function registerForgetTool(server: McpServer, ctx: ServerContext): void 
       async ({ id, cwd, allowProtectedBranch: allowProtectedBranchArg = false }, requestCtx) => {
         const branchConsent = readProtectedBranchConsentState(requestCtx);
         const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
-        await ensureBranchSynced(ctx, cwd);
+        await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
         guardAgainstDocumentSourceMutation(id, "forget");
         const project = await resolveProject(ctx, cwd);
         const projectId = project?.id;

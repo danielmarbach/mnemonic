@@ -6,6 +6,10 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 
 ## [Unreleased]
 
+### Added
+
+- MCP clients that request progress now show which vault is syncing and how many notes, document files, or chunks mnemonic has processed.
+
 ### Changed
 
 - Bundled skills now use the `extensions` option introduced for Skills in `@modelcontextprotocol/server` 2.6.0 instead of the deprecated `attach()` method. The server now requires SDK 2.6.0 or later ([#446](https://github.com/danielmarbach/mnemonic/pull/446)).

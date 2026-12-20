@@ -5,6 +5,7 @@ import type {
   McpServer,
   ServerContext as SdkServerContext,
 } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import { NOTE_LIFECYCLES, NOTE_ROLES, type Note } from "../storage.js";
 import type { Vault } from "../vault.js";
@@ -277,7 +278,7 @@ export function registerRememberTool(server: McpServer, ctx: ServerContext): voi
         const branchConsent = readProtectedBranchConsentState(requestCtx);
         const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
 
-        await ensureBranchSynced(ctx, cwd);
+        await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
 
         const project = await resolveProject(ctx, cwd);
 

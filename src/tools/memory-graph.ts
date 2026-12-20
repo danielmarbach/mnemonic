@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import { MemoryGraphResultSchema, type MemoryGraphResult } from "../structured-content.js";
 import {
@@ -43,8 +44,8 @@ export function registerMemoryGraphTool(server: McpServer, ctx: ServerContext): 
       }),
       outputSchema: MemoryGraphResultSchema,
     },
-    async ({ cwd, scope, storedIn, limit }) => {
-      await ensureBranchSynced(ctx, cwd);
+    async ({ cwd, scope, storedIn, limit }, requestCtx) => {
+      await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
 
       const { project, entries } = await collectVisibleNotes(ctx, cwd, scope, undefined, storedIn);
       if (entries.length === 0) {

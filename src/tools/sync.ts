@@ -2,6 +2,7 @@ import { z } from "zod";
 import path from "path";
 import { simpleGit } from "simple-git";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import {
   SyncResultSchema,
@@ -86,7 +87,9 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
       }),
       outputSchema: SyncResultSchema,
     },
-    async ({ cwd, force }) => {
+    async ({ cwd, force }, requestCtx) => {
+      const report = requestProgress(requestCtx);
+      await report?.("Syncing main vault");
       const lines: string[] = [];
       const vaultResults: Array<StructuredSyncResult["vaults"][number]> = [];
 
@@ -105,6 +108,7 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
         "main vault",
         lines,
         force,
+        report,
       );
       const mainEmbedded = mainBackfill.embedded;
       const mainFailed = mainBackfill.failed;
@@ -127,6 +131,7 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
         const projectVault = await ctx.vaultManager.getProjectVaultIfExists(cwd);
         if (projectVault) {
           const projectVaultPath = projectVault.storage.vaultPath;
+          await report?.("Syncing project vault");
           const projectResult = await runInMutationQueue(() => projectVault.git.sync());
           lines.push(...formatSyncResult(projectResult, "project vault", projectVaultPath));
           const projectBackfill = await backfillEmbeddingsAfterSync(
@@ -135,6 +140,7 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
             "project vault",
             lines,
             force,
+            report,
           );
           const projEmbedded = projectBackfill.embedded;
           const projFailed = projectBackfill.failed;
@@ -169,6 +175,7 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
           );
           for (const attConfig of enabledAttachments) {
             const label = `attached:${attConfig.projectSlug}`;
+            await report?.(`Fetching ${label}`);
             const resolvedLocalPath = path.resolve(expandHomePath(attConfig.localPath));
             const fetchResult = await runInMutationQueue(() =>
               attempt("sync:attachment-fetch", async () => {
@@ -250,7 +257,13 @@ export function registerSyncTool(server: McpServer, ctx: ServerContext): void {
               : undefined;
           for (const docConfig of documentSourceAttachments) {
             const label = `doc-source:${docConfig.projectSlug}`;
-            const result = await syncDocumentSource(docConfig, ctx, docSourceBase, project.id);
+            const result = await syncDocumentSource(
+              docConfig,
+              ctx,
+              docSourceBase,
+              project.id,
+              report,
+            );
             if (result.status === "indexed") {
               lines.push(`${label}: ${result.message}`);
               if (result.skippedFiles.length > 0) {

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import {
   RELATIONSHIP_TYPES,
@@ -141,7 +142,7 @@ export function registerRelateTool(server: McpServer, ctx: ServerContext): void 
       ) => {
         const branchConsent = readProtectedBranchConsentState(requestCtx);
         const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
-        await ensureBranchSynced(ctx, cwd);
+        await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
         guardIdsAgainstDocumentSourceMutation([fromId, toId], "relate");
         const project = await resolveProject(ctx, cwd);
         const projectId = project?.id;

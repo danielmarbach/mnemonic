@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import {
   ensureBranchSynced,
@@ -215,7 +216,7 @@ export function registerUpdateTool(server: McpServer, ctx: ServerContext): void 
       ) => {
         const branchConsent = readProtectedBranchConsentState(requestCtx);
         const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
-        await ensureBranchSynced(ctx, cwd);
+        await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
         guardIdsAgainstDocumentSourceMutation([id], "update");
         const project = await resolveProject(ctx, cwd);
         const projectId = project?.id;

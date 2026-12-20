@@ -265,7 +265,10 @@ When `recall` called with `cwd`, project notes get a small **tiebreaker boost** 
 Machine-local settings in `~/mnemonic-vault/config.json`. Survives sessions without becoming memory notes. Includes `reindexEmbedConcurrency`, `mutationPushMode` (`all` | `main-only` | `none`), per-project policy defaults (write scope, consolidation mode, protected-branch behavior/patterns, `maxAttachmentsPerProject`), and optional project-identity remote overrides for fork workflows.
 
 ### Bidirectional sync
+
 The `sync` MCP tool does: fetch/pull/push when a remote exists, plus embedding backfill on every run. Passing `force: true` rebuilds all embeddings. Single call, linear history. Syncs main vault; pass `cwd` for project vault too. Mutating tools may skip auto-push based on `mutationPushMode`, but `sync` remains the explicit catch-up path.
+
+`sync`, branch-triggered auto-sync, and recall's embedding backfill send `notifications/progress` only when the request carries `_meta.progressToken`. Progress is informational; the tool result remains authoritative.
 
 ### MCP output style
 Optimized for LLM consumption:
@@ -356,7 +359,7 @@ Skills are loaded via the `skill` tool and extend agent capabilities with specia
 | `set_attachment_enabled` | Enable or disable an attached repository without removing config; requires `projectSlug` and `enabled` |
 | `set_project_identity` | Save which git remote defines project identity |
 | `set_project_memory_policy` | Save project policy defaults (scope, consolidation mode, protected-branch behavior/patterns, `maxAttachmentsPerProject`); fields are independent, `clear` removes saved fields |
-| `sync` | MCP tool for git sync when remote exists plus embedding backfill always; also fetches attached repo branches and reconciles embeddings; indexes document-source attachments from a pinned git revision; `force: true` rebuilds all embeddings |
+| `sync` | MCP tool for git sync when remote exists plus embedding backfill always; also fetches attached repo branches and reconciles embeddings; indexes document-source attachments from a pinned git revision; `force: true` rebuilds all embeddings; sends `notifications/progress` when the request carries `_meta.progressToken` |
 | `unrelate` | Remove relationship between notes |
 | `update` | Update note content/title/tags/lifecycle; re-embeds when content changes |
 | `where_is_memory` | Show note's project association and storage location; `storedIn: "attached"` for attached-repo notes |

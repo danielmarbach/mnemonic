@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import { ConsolidateResultSchema } from "../structured-content.js";
 import { projectParam, resolveProject, ensureBranchSynced } from "../helpers/project.js";
@@ -139,7 +140,7 @@ export function registerConsolidateTool(server: McpServer, ctx: ServerContext): 
       ) => {
         const branchConsent = readProtectedBranchConsentState(requestCtx);
         const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
-        await ensureBranchSynced(ctx, cwd);
+        await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
 
         // Guard against document-source mutations
         if (mergePlan?.sourceIds) {

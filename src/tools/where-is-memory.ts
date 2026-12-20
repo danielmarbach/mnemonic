@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import {
   ensureBranchSynced,
@@ -40,8 +41,8 @@ export function registerWhereIsMemoryTool(server: McpServer, ctx: ServerContext)
       }),
       outputSchema: WhereIsResultSchema,
     },
-    async ({ id, cwd }) => {
-      await ensureBranchSynced(ctx, cwd);
+    async ({ id, cwd }, requestCtx) => {
+      await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
 
       const project = await resolveProject(ctx, cwd);
       const found = await ctx.vaultManager.findNote(id, cwd, { projectId: project?.id });

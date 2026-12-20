@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import { projectParam, ensureBranchSynced, resolveProject } from "../helpers/project.js";
 import { isoDateString } from "../brands.js";
@@ -77,7 +78,7 @@ export function registerUnrelateTool(server: McpServer, ctx: ServerContext): voi
       ) => {
         const branchConsent = readProtectedBranchConsentState(requestCtx);
         const allowProtectedBranch = allowProtectedBranchArg || branchConsent === "granted";
-        await ensureBranchSynced(ctx, cwd);
+        await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
         guardIdsAgainstDocumentSourceMutation([fromId, toId], "unrelate");
         const project = await resolveProject(ctx, cwd);
         const projectId = project?.id;

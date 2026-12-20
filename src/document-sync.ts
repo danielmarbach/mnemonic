@@ -1,5 +1,6 @@
 import { simpleGit } from "simple-git";
 import path from "path";
+import { batchProgress, type ReportProgress } from "./helpers/progress.js";
 import { xxh128 } from "./hashing.js";
 import { expandHomePath } from "./paths.js";
 import { getExtractor } from "./document-extractor.js";
@@ -171,6 +172,7 @@ export async function embedGenerationChunks(
   storage: ChunkEmbeddingStorage,
   lastModByPath: Map<string, string>,
   maxEmbeddingWork: number = DOCUMENT_SOURCE_LIMITS.maxEmbeddingWork,
+  report?: ReportProgress,
 ): Promise<void> {
   const toEmbed: ChunkEmbeddingWorkItem[] = [];
 
@@ -232,6 +234,7 @@ export async function embedGenerationChunks(
   const capped = toEmbed.slice(0, maxEmbeddingWork);
 
   const embeddingFailures: Array<{ chunkId: string; reason: string }> = [];
+  const tick = await batchProgress(report, "Embedding document chunks", capped.length);
   let index = 0;
 
   const workerCount = Math.min(ctx.config.reindexEmbedConcurrency, Math.max(capped.length, 1));
@@ -253,6 +256,7 @@ export async function embedGenerationChunks(
         await storage.write(record);
         gen.chunkEmbeddings.set(item.chunk.chunkId, record);
       });
+      await tick?.();
       if (!embedResult.ok) {
         embeddingFailures.push({
           chunkId: item.chunk.chunkId,
@@ -306,7 +310,9 @@ export async function syncDocumentSource(
   ctx: ServerContext,
   docSourceBase: string | undefined,
   projectId: string,
+  report?: ReportProgress,
 ): Promise<DocumentSyncResult> {
+  await report?.("Fetching document source");
   const resolvedLocalPath = path.resolve(expandHomePath(config.localPath));
 
   // Fetch the remote commit
@@ -415,6 +421,7 @@ export async function syncDocumentSource(
         return true;
       });
 
+      const tick = await batchProgress(report, "Reading document files", matchedFiles.length);
       let hasFailure = false;
       let firstError: unknown;
       const readResults = await mapWithConcurrency<
@@ -434,6 +441,7 @@ export async function syncDocumentSource(
           }
           return null;
         }
+        await tick?.();
         return readResult.value;
       });
       if (hasFailure) throw firstError;
@@ -460,6 +468,7 @@ export async function syncDocumentSource(
     const files = enumerateResult.value;
 
     // Build the generation (returns a complete, unpublished generation).
+    await report?.("Indexing document chunks");
     const generation = buildGenerationFromFiles(
       config.attachmentId,
       files,
@@ -504,6 +513,8 @@ export async function syncDocumentSource(
           config.attachmentId,
           chunkStorage,
           lastModByPath,
+          undefined,
+          report,
         );
         // Only pay for rename-cleanup when the on-disk naming scheme actually
         // changed (previous manifest's schema version differs from this one);
