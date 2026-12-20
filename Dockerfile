@@ -8,7 +8,7 @@ RUN npm ci --ignore-scripts
 
 COPY tsconfig*.json ./
 COPY src ./src
-RUN npm run build
+RUN npx tsc -v && npm run build
 
 # ── runtime ──────────────────────────────────────────────────────────────────
 FROM node:26
