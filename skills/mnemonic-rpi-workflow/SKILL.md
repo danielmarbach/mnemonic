@@ -43,12 +43,14 @@ Avoid these shortcuts; they are workflow violations, not harmless simplification
 - Do not treat autonomous authorization as permission to skip the checkpoint record or to widen scope or authority.
 - Do not treat a failing advisory or heuristic quality check (custom lint rule, scripted validator, scenario pack) as automatically a product bug. Classify it first (see Review D).
 
+Even for a one-line fix, research first. Unless explicitly autonomous, stop for user confirmation twice: before writing the plan and again before editing files or dispatching work.
+
 ## Stage Checklists
 
 ### 1. Research
 
 - Create or update one request root: `role: context`, `lifecycle: temporary`, `tags: ["workflow", "request"]`.
-- Call `recall` before creating notes to avoid duplicates — state "avoid duplicates" explicitly.
+- Call `recall` before creating notes to avoid duplicates.
 - Create research notes: `role: research`, `lifecycle: temporary`.
 - **Distill findings** when they are scattered across multiple sources or conversations. Write a single consolidated summary per topic, linking back to sources. Do not keep raw, unreduced copies as research notes.
 - Link research to request root (`derives-from` preferred).
@@ -75,7 +77,7 @@ In autonomous mode, record the checkpoint instead (see [Autonomous mode](#autono
 - For non-trivial work, include a short markdown checkbox list (`- [ ]`) for executable steps.
 - One current plan per request; update or supersede as needed.
 - Update plan note before continuing if scope, architecture, dependencies, or assumptions change materially.
-- After drafting, run a **self-check** (use the exact word): does each research requirement map to a plan item? Are there placeholders (TBD, TODO)? Are step references internally consistent?
+- After drafting, run a **self-check**: does each research requirement map to a plan item? Are there placeholders (TBD, TODO)? Are step references internally consistent?
 
 > **An executable plan means:** concrete steps with a clear owner/agent, no speculative guesses, no placeholders, each step ends with a verifiable outcome — "add a test that asserts X" not "improve test coverage".
 
@@ -241,18 +243,6 @@ Adversarial review mandate:
 Return: review note content with constraint checklist, recommendation (continue | block | update plan), and any unchecked items.
 ```
 
-## Canonical Graph
-
-```text
-request root (context, temporary)
-  → research (temporary)
-  → plan (temporary)
-  → apply/task (temporary; plan for steps, context for observations)
-  → review (temporary)
-  → outcome/decision/summary (permanent)
-  → finish (branch handshake)
-```
-
 ## Commit Discipline
 
 Three commit classes:
@@ -289,11 +279,3 @@ Before every commit, run this sequence:
 | Memory (consolidation) | review, decision, summary notes committed | temporary scaffolding retired, branch handshake done |
 
 Material plan changes during implementation: commit the memory update first.
-
-## Examples
-
-**Research-heavy bug:** request root + research notes → plan with validation → apply + review → permanent decision + summary.
-
-**Multi-file refactor:** request root + concise plan → subagent handoff → apply note + recommendation → review, consolidate.
-
-**Small task:** request root + plan → one apply note → review says continue → one permanent summary.

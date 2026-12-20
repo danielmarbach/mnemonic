@@ -10,7 +10,7 @@ tags:
   - phase2
 lifecycle: permanent
 createdAt: '2026-04-25T07:47:46.589Z'
-updatedAt: '2026-10-11T06:43:39.049Z'
+updatedAt: '2026-12-20T14:19:44.972Z'
 role: reference
 alwaysLoad: false
 project: github-com-danielmarbach-mnemonic
@@ -138,3 +138,15 @@ Changes:
 - 7 Anti-brittleness for heuristic checks: Review D classifies failing advisory or heuristic quality checks as product regression or heuristic brittleness; worded generically because the skill ships to users who have no dogfood packs.
 - New: Autonomous mode. When the user explicitly authorized autonomous delivery, the Research to Plan and Plan to Implement handoffs become recorded checkpoints; stops remain for scope changes, authority changes and materially different readings. Added because this skill's mandatory handoffs conflicted with an explicit autonomy grant during the 1.0.0 run.
 - The MCP prompt `mnemonic-rpi-workflow` mirrors the new stage and mode; its integration test asserts both headings.
+
+### Evidence-based trim (2026-12-20)
+
+Tested the skill against leaner variants in fresh sessions on Claude Sonnet 5.5 and GPT-6.3 Astra, scoring tool calls, notes and Git history rather than model summaries.
+
+- Shipped: dropped the exact-word demands ("avoid duplicates", "self-check"), removed the Canonical Graph and Examples, and added one reminder to research first and stop twice outside autonomous mode. 3,591 to 3,471 tokens.
+- Graph and examples alone were not safe to remove: without them Sonnet edited a one-line fix directly in 6/6 runs. With the reminder it stopped in 2/2; the current skill stopped 0/2.
+- Kept the full review principles: shortening them dropped Sonnet catching a reviewer-missed contact-data leak from 4/5 to 1/5 (1/3 with the security line restored).
+- Kept regression provenance in SKILL.md: moving it to closeout-templates.md lowered complete provenance from 10/12 to 7/12, because the template is often not opened.
+- Kept the cardinal rule in the review handoff: removing it made reviewers stop flagging constraints the apply note silently omitted (Sonnet 2/2 to 0/2).
+- Kept commit classes and the hygiene gate: without them Sonnet committed the workflow note with the code.
+- Open gap, not addressed: with both the old and new skill, a Sonnet orchestrator told to "start the review phase" often reviewed the change itself and then dispatched a fixer instead of a fresh reviewer (current 2/2, trimmed 2/3).
