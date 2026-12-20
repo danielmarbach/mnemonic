@@ -30,6 +30,17 @@ describe("skills extension over MCP", () => {
     ]);
   });
 
+  it("returns the listed workflow by skill URI", async () => {
+    const response = await callLocalMcpMethod(await newVault(), 1, "skills/get", {
+      uri: RPI_SKILL_URI,
+    });
+
+    expect(response.result?.["skill"]).toMatchObject({
+      uri: RPI_SKILL_URI,
+      frontmatter: { name: "mnemonic-rpi-workflow" },
+    });
+  });
+
   it("serves skill files byte-for-byte from the bundled folder", async () => {
     const uri = "skill://mnemonic-rpi-workflow/closeout-templates.md";
     const response = await callLocalMcpMethod(await newVault(), 1, "resources/read", { uri });

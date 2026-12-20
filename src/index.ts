@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import { McpServer } from "@modelcontextprotocol/server";
 
 import { registerAllTools } from "./tools/index.js";
 import { registerPrompts } from "./prompts.js";
-import { registerBundledSkills } from "./skills.js";
+import { createServerWithBundledSkills } from "./skills.js";
 import { createServerContext, readPackageVersion } from "./context.js";
 import { startServer } from "./startup.js";
 import { buildServerInstructions } from "./server-instructions.js";
@@ -41,7 +40,7 @@ if (cliArg !== undefined && cliArg.startsWith("-")) {
 const ctx = await createServerContext();
 const toolset = resolveToolset(process.env["MNEMONIC_TOOLSET"]);
 
-const server = new McpServer(
+const server = await createServerWithBundledSkills(
   {
     name: "mnemonic",
     version: await readPackageVersion(),
@@ -56,6 +55,5 @@ const server = new McpServer(
 
 registerAllTools(server, ctx, toolset);
 registerPrompts(server);
-await registerBundledSkills(server);
 
 await startServer(server, ctx);

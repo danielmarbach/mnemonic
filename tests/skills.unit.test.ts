@@ -2,16 +2,12 @@ import { describe, expect, it } from "vitest";
 import { readdir } from "fs/promises";
 import os from "os";
 import path from "path";
-import { McpServer } from "@modelcontextprotocol/server";
+import { SKILLS_EXTENSION_ID } from "@modelcontextprotocol/server/ext/skills";
 import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
 
-import { bundledSkillsDir, registerBundledSkills } from "../src/skills.js";
+import { bundledSkillsDir, createServerWithBundledSkills } from "../src/skills.js";
 
-const SKILLS_EXTENSION_ID = "io.modelcontextprotocol/skills";
-
-function newServer(): McpServer {
-  return new McpServer({ name: "skills-test", version: "0.0.0" });
-}
+const info = { name: "skills-test", version: "0.0.0" };
 
 describe("bundled skills", () => {
   it("every bundled skill folder loads under strict validation", async () => {
@@ -29,18 +25,15 @@ describe("bundled skills", () => {
   });
 
   it("declares the skills extension capability when the bundled folder loads", async () => {
-    const server = newServer();
-
-    await registerBundledSkills(server);
+    const server = await createServerWithBundledSkills(info, {});
 
     expect(server.server.getCapabilities().extensions).toHaveProperty(SKILLS_EXTENSION_ID);
   });
 
   it("leaves the server without skills when the folder is missing", async () => {
-    const server = newServer();
     const missingDir = path.join(os.tmpdir(), `mnemonic-no-skills-${process.pid}-${Date.now()}`);
 
-    await expect(registerBundledSkills(server, missingDir)).resolves.toBeUndefined();
+    const server = await createServerWithBundledSkills(info, {}, missingDir);
 
     expect(server.server.getCapabilities().extensions?.[SKILLS_EXTENSION_ID]).toBeUndefined();
   });
