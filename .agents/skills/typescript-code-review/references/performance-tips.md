@@ -154,7 +154,7 @@ Aim for 5-20 projects. Separate test code into its own project to prevent produc
 
 ### Control `@types` Inclusion
 
-By default TypeScript includes every `@types` package in `node_modules`. This can slow compilation and cause conflicts.
+Before 6.0, TypeScript loaded every `@types` package in `node_modules` by default, which slows compilation and causes conflicts. Since 6.0, `types` defaults to `[]`, so list the global types the code needs. `["*"]` brings back the old behavior and its cost.
 
 ```json
 // Only include needed @types
@@ -169,19 +169,19 @@ By default TypeScript includes every `@types` package in `node_modules`. This ca
 
 ```bash
 # See where time is spent
-tsc --extendedDiagnostics
+npx tsc --extendedDiagnostics
 
 # See which files are included
-tsc --listFilesOnly
+npx tsc --listFilesOnly
 
 # See why files were included
-tsc --explainFiles > explanations.txt
+npx tsc --explainFiles > explanations.txt
 
 # Generate performance trace for analysis
-tsc --generateTrace tracing_output_folder
+npx tsc --generateTrace tracing_output_folder
 
-# Analyze trace with
-npx @typescript/analyze-trace
+# Analyze trace with (exit 1 means no hot spots above the thresholds)
+npx @typescript/analyze-trace tracing_output_folder
 ```
 
 ### Concurrent Type-Checking in Build Tools
