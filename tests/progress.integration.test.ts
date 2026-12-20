@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp } from "fs/promises";
+import { mkdtemp, rm } from "fs/promises";
 import os from "os";
 import path from "path";
 
-import { createPersistentMcpSession, startFakeEmbeddingServer, tempDirs } from "./helpers/mcp.js";
+import {
+  createPersistentMcpSession,
+  extractRememberedId,
+  startFakeEmbeddingServer,
+  tempDirs,
+} from "./helpers/mcp.js";
 
 describe("progress notifications", () => {
   it("reports sync and embedding backfill progress only for requests that carry a progress token", async () => {
@@ -44,6 +49,44 @@ describe("progress notifications", () => {
           "Syncing main vault",
           "Embedding notes in main vault: 0/2",
           "Embedding notes in main vault: 2/2",
+        ]),
+      );
+    } finally {
+      await session.close();
+      await embeddingServer.close();
+    }
+  }, 30000);
+
+  it("reports recall's lazy embedding backfill when the request carries a progress token", async () => {
+    const vaultDir = await mkdtemp(path.join(os.tmpdir(), "mnemonic-progress-recall-"));
+    tempDirs.push(vaultDir);
+    const embeddingServer = await startFakeEmbeddingServer();
+    const notifications: Record<string, unknown>[] = [];
+    const session = await createPersistentMcpSession(vaultDir, {
+      ollamaUrl: embeddingServer.url,
+      onProgress: (params) => notifications.push(params),
+    });
+
+    try {
+      const remembered = await session.callTool("remember", {
+        title: "Progress recall backfill",
+        content: "A note whose local embedding goes missing before recall.",
+        lifecycle: "permanent",
+      });
+      const id = extractRememberedId(remembered.text);
+      await rm(path.join(vaultDir, "embeddings", `${id}.json`));
+
+      await session.callMethod("tools/call", {
+        name: "recall",
+        arguments: { query: "progress recall backfill" },
+        _meta: { progressToken: "recall-progress" },
+      });
+
+      expect(notifications.every((n) => n.progressToken === "recall-progress")).toBe(true);
+      expect(notifications.map((n) => n.message)).toEqual(
+        expect.arrayContaining([
+          "Embedding notes in main-vault: 0/1",
+          "Embedding notes in main-vault: 1/1",
         ]),
       );
     } finally {

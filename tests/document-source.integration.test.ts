@@ -255,15 +255,18 @@ describe("document-source attachment integration", () => {
 
       const messages = notifications.map((n) => n.message as string);
       expect(notifications.every((n) => n.progressToken === 42)).toBe(true);
+      const prefix = messages.map((m) => /^(doc-source:[^:]+):/.exec(m)?.[1]).find(Boolean);
+      expect(prefix).toBeDefined();
       expect(messages).toEqual(
         expect.arrayContaining([
-          "Fetching document source",
-          "Reading document files: 0/3",
-          "Reading document files: 3/3",
-          "Indexing document chunks",
+          `${prefix}: fetching`,
+          `${prefix}: reading files: 0/3`,
+          `${prefix}: reading files: 3/3`,
+          `${prefix}: chunking`,
         ]),
       );
-      expect(messages.some((m) => /^Embedding document chunks: (\d+)\/\1$/.test(m))).toBe(true);
+      const finalChunks = new RegExp(`^${prefix}: embedding chunks: (\\d+)/\\1$`);
+      expect(messages.some((m) => finalChunks.test(m))).toBe(true);
     } finally {
       await session.close();
       await embedding.close();

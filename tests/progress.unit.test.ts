@@ -11,6 +11,7 @@ function fakeContext(options: {
   const notify = vi.fn(options.notify ?? (async () => {}));
   const controller = new AbortController();
   if (options.aborted) controller.abort();
+  const abort = () => controller.abort();
   const ctx = {
     mcpReq: {
       _meta: options.progressToken === undefined ? {} : { progressToken: options.progressToken },
@@ -18,7 +19,13 @@ function fakeContext(options: {
       notify,
     },
   } as unknown as ServerContext;
-  return { ctx, notify };
+  return { ctx, notify, abort };
+}
+
+function sentProgress(notify: ReturnType<typeof vi.fn>) {
+  return notify.mock.calls.map(
+    ([n]) => (n as { params: { progress: number; message: string } }).params,
+  );
 }
 
 afterEach(() => {
@@ -62,6 +69,35 @@ describe("requestProgress", () => {
     await expect(report?.("first")).resolves.toBeUndefined();
     await expect(report?.("second")).resolves.toBeUndefined();
     expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("numbers concurrent unawaited reports 1..n in call order", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { ctx, notify } = fakeContext({ progressToken: "tok", notify: () => gate });
+    const report = requestProgress(ctx);
+
+    const pending = ["a", "b", "c", "d"].map((message) => report?.(message));
+    release();
+    await Promise.all(pending);
+
+    expect(sentProgress(notify)).toEqual([
+      { progressToken: "tok", progress: 1, message: "a" },
+      { progressToken: "tok", progress: 2, message: "b" },
+      { progressToken: "tok", progress: 3, message: "c" },
+      { progressToken: "tok", progress: 4, message: "d" },
+    ]);
+  });
+
+  it("stops sending when the request is cancelled mid-stream", async () => {
+    const { ctx, notify, abort } = fakeContext({ progressToken: "tok" });
+    const report = requestProgress(ctx);
+
+    await report?.("before");
+    abort();
+    await report?.("after");
+
+    expect(sentProgress(notify).map((p) => p.message)).toEqual(["before"]);
   });
 
   it("sends nothing once the request was cancelled", async () => {

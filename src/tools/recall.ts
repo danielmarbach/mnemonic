@@ -360,18 +360,14 @@ export function registerRecallTool(server: McpServer, ctx: ServerContext): void 
           const embeddings = project
             ? await getOrBuildVaultEmbeddings(project.id, vault)
             : undefined;
-          const result = await embedMissingNotes(
-            ctx,
-            vault.storage,
-            undefined,
-            false,
-            {
+          const result = await embedMissingNotes(ctx, vault.storage, undefined, false, {
+            source: {
               notes: notes ?? undefined,
               embeddings: embeddings ?? undefined,
             },
             report,
-            `Embedding notes in ${storageLabel(vault)}`,
-          ).catch(() => {
+            progressLabel: `Embedding notes in ${storageLabel(vault)}`,
+          }).catch(() => {
             /* best-effort: don't block recall if Ollama is down */
             return null;
           });
