@@ -8,6 +8,12 @@
       "description": "gh-aw lock files are compiler output; upgrade with `gh aw upgrade` + `gh aw compile` instead",
       "matchFileNames": [".github/workflows/*.lock.yml"],
       "enabled": false
+    },
+    {
+      "description": "Lockfile-only updates run `npm install <packageName>@<version>`, which writes an npm alias into the real package's slot (#447); bump the alias range instead",
+      "matchManagers": ["npm"],
+      "matchDepNames": ["typescript", "@typescript/native"],
+      "rangeStrategy": "bump"
     }
   ]
 }

@@ -55,6 +55,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Show compiler version
+        run: npx tsc -v
+
       - name: Typecheck
         if: matrix.os.name == 'ubuntu'
         run: npm run typecheck
