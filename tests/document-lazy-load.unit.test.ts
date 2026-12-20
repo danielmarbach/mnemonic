@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { execFile } from "child_process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFile, spawn, type ChildProcess } from "child_process";
 import { promisify } from "util";
 import { mkdtemp, mkdir, rm, writeFile } from "fs/promises";
 import os from "os";
@@ -21,6 +21,11 @@ import type { PersistedManifest } from "../src/document-manifest.js";
 // Side-effect: registers the markdown extractor so getExtractor("text/markdown")
 // resolves inside lazyLoadGeneration.
 import "../src/init-extractors.js";
+
+vi.mock("child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 const execFileAsync = promisify(execFile);
 const git = (repo: string, ...args: string[]) => execFileAsync("git", ["-C", repo, ...args]);
@@ -483,4 +488,33 @@ describe("lazyLoadGeneration", () => {
     const sourcePaths = [...generation!.documents.values()].map((doc) => doc.sourcePath).sort();
     expect(sourcePaths).toEqual(["docs/café.md", "docs/plain.md"]);
   });
+
+  it("falls back to git show when the cat-file subprocess has no stdio", async () => {
+    const repo = await makeGitRepo();
+    const commit = await headCommit(repo);
+    const config = makeConfig(repo);
+    const docSourceBase = path.join(
+      await mkdtemp(path.join(os.tmpdir(), "mnemonic-lazyload-")),
+      "doc-source",
+    );
+    tempDirs.push(docSourceBase);
+    await writeManifest(
+      path.join(docSourceBase, config.attachmentId),
+      await makeManifest(config, commit),
+    );
+    vi.mocked(spawn).mockImplementationOnce(
+      () => ({ stdin: null, stdout: null, stderr: null }) as unknown as ChildProcess,
+    );
+
+    const generation = await lazyLoadGeneration(
+      "proj-1",
+      config.attachmentId,
+      config,
+      makeContext(),
+      docSourceBase,
+    );
+
+    expect(spawn).toHaveBeenCalledWith("git", ["cat-file", "--batch"], expect.anything());
+    expect(generation?.documents.size).toBe(2);
+  }, 10_000);
 });

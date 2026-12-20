@@ -129,7 +129,8 @@ function readBlobsBatch(
       stdio: ["pipe", "pipe", "pipe"],
     });
     if (!proc.stdout || !proc.stdin) {
-      return Promise.reject(new Error("git cat-file --batch: stdio not available"));
+      reject(new Error("git cat-file --batch: stdio not available"));
+      return;
     }
     const stdout = proc.stdout;
     const stdin = proc.stdin;
