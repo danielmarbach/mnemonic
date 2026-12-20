@@ -24,7 +24,7 @@ TypeScript Review Progress:
 
 ### Step 1: Check tsconfig Configuration
 
-Read tsconfig.json first — it establishes the type-safety baseline.
+Read tsconfig.json first — it establishes the type-safety baseline. `npx tsc --showConfig -p <tsconfig>` prints the effective options, including anything inherited through `extends`.
 
 **Minimum required**:
 ```json
@@ -38,7 +38,16 @@ Read tsconfig.json first — it establishes the type-safety baseline.
 }
 ```
 
-Flag missing strict settings. Document which checks are disabled and why.
+Flag missing strict settings. Document which checks are disabled and why. `noImplicitReturns` also catches `return Promise.reject(...)` inside a `new Promise` executor, which leaves the promise pending forever.
+
+**TypeScript 6/7 defaults and removals** — configs written for 5.x need a second look:
+
+- `strict` defaults to `true` since 6.0, so the finding is an explicit `"strict": false`, not a missing flag.
+- `types` defaults to `[]`. Code that uses globals like `process` or `describe` needs an explicit list such as `"types": ["node"]`.
+- `rootDir` defaults to the tsconfig's directory. Sources under `src/` need `"rootDir": "./src"`, or output moves to `build/src/`.
+- TS 7 rejects these options, and 6.0 errors unless `"ignoreDeprecations": "6.0"` is set: `target: es5`, `downlevelIteration`, `moduleResolution: node`/`node10`/`classic`, `module: amd`/`umd`/`systemjs`/`none`, `baseUrl`, `outFile`, `esModuleInterop: false`, `allowSyntheticDefaultImports: false`, `alwaysStrict: false`. Treat any of them as a blocker for TS 7.
+
+Opt-in, not baseline: `verbatimModuleSyntax` makes the compiler enforce `import type` (Step 6). `erasableSyntaxOnly` only pays off when `.ts` files run through type stripping instead of `tsc`. `isolatedDeclarations` only pays off when other builds wait on this project's `.d.ts`. Don't flag their absence.
 
 ### Step 2: Audit for Impossible-State Patterns
 
@@ -160,12 +169,20 @@ See [references/performance-tips.md](references/performance-tips.md).
 
 ## Automated Checks
 
-Recommend these tools if not already in use:
+Gates must pass. Prefer the repo's own scripts (here `npm run typecheck` and `npm run lint`), which already know every tsconfig and lint path:
 
 ```bash
-tsc --noEmit                    # Type checking
-npx eslint . --ext .ts,.tsx    # Linting with @typescript-eslint
-npx ts-prune                   # Find unused exports
-npx depcheck                   # Find unused dependencies
-npx madge --circular src/      # Detect circular dependencies
+npx tsc --noEmit                          # Type-checks tsconfig.json only
+npx tsc --noEmit -p tsconfig.test.json    # Every other tsconfig needs its own run
+npx eslint src/ tests/ scripts/           # Flat config picks file types from eslint.config.js
+```
+
+Use `npx tsc`, not a global `tsc`. When TypeScript 7 is installed beside the TypeScript 6 API package, `npx tsc` is the native TS 7 compiler, while typescript-eslint's type-aware rules still run on the TS 6 API. So `tsc` is the only TS 7 type check, and lint can't stand in for it. Don't lint `.` with `--ext .ts,.tsx`. In flat config, `--ext` only adds extensions on top of `eslint.config.js`, and `.` pulls in files the config never meant to lint.
+
+Reports need triage. A non-zero exit means they found something, not that they broke:
+
+```bash
+npx ts-prune                                 # Possibly unused exports
+npx knip --dependencies                      # Unused or unlisted dependencies (depcheck is unmaintained)
+npx madge --circular --extensions ts src/    # Import cycles; without --extensions ts it scans 0 .ts files
 ```
