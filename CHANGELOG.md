@@ -8,7 +8,7 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 
 ### Added
 
-- MCP clients that request progress now show which vault is syncing and how many notes, document files, or chunks mnemonic has processed.
+- MCP clients that request progress now show which vault or document source is syncing and how many notes, document files, or chunks mnemonic has processed ([#451](https://github.com/danielmarbach/mnemonic/pull/451)).
 
 ### Changed
 
