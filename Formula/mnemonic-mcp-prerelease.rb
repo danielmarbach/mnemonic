@@ -1,8 +1,8 @@
 class MnemonicMcpPrerelease < Formula
   desc "Prerelease channel of mnemonic, the git-backed markdown MCP memory server"
   homepage "https://github.com/danielmarbach/mnemonic"
-  url "https://registry.npmjs.org/@danielmarbach/mnemonic-mcp/-/mnemonic-mcp-1.1.0.tgz"
-  sha256 "8953e50678ab533b8386d1ffa28be4dd4a78b4ace3de2b5fe74dfa0de84dfa23"
+  url "https://registry.npmjs.org/@danielmarbach/mnemonic-mcp/-/mnemonic-mcp-1.2.0.tgz"
+  sha256 "6eea7597689967d38de6653866ad6f3c96bd647936fd1ba292ee92f97aaa03b7"
   license "Apache-2.0"
 
   depends_on "node"
