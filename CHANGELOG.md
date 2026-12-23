@@ -4,7 +4,7 @@ All notable changes to `mnemonic` will be documented in this file.
 
 The format is loosely based on Keep a Changelog and uses semver-style version headings.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-23
 
 ### Added
 
@@ -14,6 +14,10 @@ The format is loosely based on Keep a Changelog and uses semver-style version he
 
 - Bundled skills now use the `extensions` option introduced for Skills in `@modelcontextprotocol/server` 2.6.0 instead of the deprecated `attach()` method. The server now requires SDK 2.6.0 or later ([#446](https://github.com/danielmarbach/mnemonic/pull/446)).
 - The `mnemonic-rpi-workflow` skill is shorter: it drops the canonical graph, the examples and the exact-word requirements, and adds an explicit reminder to research first and stop for confirmation before planning and before implementation ([#449](https://github.com/danielmarbach/mnemonic/pull/449)).
+
+### Fixed
+
+- Loading document content no longer hangs when `git cat-file` cannot open its input and output streams; mnemonic falls back to `git show`.
 
 ## [1.1.0] - 2026-12-06
 
