@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import type { Vault } from "../vault.js";
 import { EntityRefSchema, MoveResultSchema, type MoveResult } from "../structured-content.js";
@@ -132,7 +133,7 @@ export function registerMoveMemoryTool(server: McpServer, ctx: ServerContext): v
             isError: true,
           };
         }
-        await ensureBranchSynced(ctx, cwd);
+        await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
         guardAgainstDocumentSourceMutation(id, "move");
 
         const found = await ctx.vaultManager.findNote(id, cwd, { mutable: true });

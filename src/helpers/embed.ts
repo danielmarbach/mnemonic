@@ -1,4 +1,5 @@
 import { promises as fs } from "fs";
+import { batchProgress, type ReportProgress } from "./progress.js";
 import {
   checkEmbeddingCompatibility,
   currentEmbeddingIdentity,
@@ -64,8 +65,13 @@ export async function embedMissingNotes(
   storage: NoteStorage,
   noteIds?: string[],
   force = false,
-  source?: EmbeddingBackfillSource,
+  options: {
+    source?: EmbeddingBackfillSource;
+    report?: ReportProgress;
+    progressLabel?: string;
+  } = {},
 ): Promise<{ rebuilt: number; failed: FailedEmbedding[]; embeddings: EmbeddingRecord[] }> {
+  const { source } = options;
   // Determine which notes need (re)embedding WITHOUT loading full bodies: compare
   // note metadata (id + updatedAt) against the existing embedding snapshots.
   // This keeps the common cold-recall case (all embeddings current) to a cheap
@@ -99,16 +105,25 @@ export async function embedMissingNotes(
   // Only notes that actually need (re)embedding are hydrated, and the full-body
   // read happens inside the worker pool below so concurrent reads stay bounded
   // by `reindexEmbedConcurrency` and no worker retains every full note at once.
+  const tick = await batchProgress(
+    options.report,
+    options.progressLabel ?? "Embedding notes",
+    needsEmbedding.length,
+  );
   const workResults = await mapWithConcurrency(
     needsEmbedding,
     ctx.config.reindexEmbedConcurrency,
     async (meta) => {
       const note = await storage.readNote(meta.id);
-      if (!note) return null;
+      if (!note) {
+        await tick?.();
+        return null;
+      }
 
       const embedResult = await attempt("embed:note", () =>
         embedNote(storage, note, isoDateString(new Date().toISOString())),
       );
+      await tick?.();
       if (embedResult.ok) return { kind: "ok" as const, record: embedResult.value };
       return { kind: "failed" as const, id: meta.id, error: getErrorMessage(embedResult.error) };
     },
@@ -135,8 +150,12 @@ export async function backfillEmbeddingsAfterSync(
   label: string,
   lines: string[],
   force = false,
+  report?: ReportProgress,
 ): Promise<{ embedded: number; failed: FailedEmbedding[] }> {
-  const { rebuilt, failed } = await embedMissingNotes(ctx, storage, undefined, force);
+  const { rebuilt, failed } = await embedMissingNotes(ctx, storage, undefined, force, {
+    report,
+    progressLabel: `Embedding notes in ${label}`,
+  });
   if (rebuilt > 0 || failed.length > 0) {
     let failSummary = "";
     if (failed.length > 0) {

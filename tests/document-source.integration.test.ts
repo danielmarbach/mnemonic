@@ -229,6 +229,51 @@ describe("document-source attachment integration", () => {
     }
   }, 60000);
 
+  it("reports document reading and chunk embedding progress during sync", async () => {
+    const env = await setupDocSourceEnv();
+    const embedding = await startFakeEmbeddingServer();
+    const notifications: Record<string, unknown>[] = [];
+    const session = await createPersistentMcpSession(env.mainVault, {
+      ollamaUrl: embedding.url,
+      disableGit: false,
+      onProgress: (params) => notifications.push(params),
+    });
+    try {
+      await session.callTool("add_attachment", {
+        cwd: env.consumer,
+        localPath: env.docsource,
+        kind: "document-source",
+        root: ".",
+        include: ["**/*.md"],
+        acceptedMediaTypes: ["text/markdown"],
+      });
+      await session.callMethod("tools/call", {
+        name: "sync",
+        arguments: { cwd: env.consumer },
+        _meta: { progressToken: 42 },
+      });
+
+      const messages = notifications.map((n) => n.message as string);
+      expect(notifications.every((n) => n.progressToken === 42)).toBe(true);
+      const prefix = messages.map((m) => /^(doc-source:[^:]+):/.exec(m)?.[1]).find(Boolean);
+      expect(prefix).toBeDefined();
+      expect(messages).toEqual(
+        expect.arrayContaining([
+          `${prefix}: fetching`,
+          `${prefix}: reading files: 0/3`,
+          `${prefix}: reading files: 3/3`,
+          `${prefix}: chunking`,
+        ]),
+      );
+      const finalChunks = new RegExp(`^${prefix}: embedding chunks: (\\d+)/\\1$`);
+      expect(messages.some((m) => finalChunks.test(m))).toBe(true);
+    } finally {
+      await session.close();
+      await embedding.close();
+      await rm(env.base, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  }, 60000);
+
   it("directory-prefixed include glob scopes by path (Bug 1 regression)", async () => {
     const env = await setupDocSourceEnv();
     const embedding = await startFakeEmbeddingServer();

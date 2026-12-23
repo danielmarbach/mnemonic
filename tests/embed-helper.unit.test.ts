@@ -70,8 +70,10 @@ describe("embedMissingNotes", () => {
     } as unknown as NoteStorage;
 
     const result = await embedMissingNotes(makeContext(concurrency), storage, undefined, false, {
-      notes: ids.map((id) => makeNoteMetadata(id)),
-      embeddings: [],
+      source: {
+        notes: ids.map((id) => makeNoteMetadata(id)),
+        embeddings: [],
+      },
     });
 
     expect(result.rebuilt).toBe(ids.length);
@@ -98,16 +100,18 @@ describe("embedMissingNotes", () => {
     } as unknown as NoteStorage;
 
     const result = await embedMissingNotes(makeContext(2), storage, undefined, false, {
-      notes: [makeNoteMetadata("current")],
-      // A compatible embedding that is newer than the note's updatedAt.
-      embeddings: [
-        {
-          id: memoryId("current"),
-          model: embeddingModelId("test-model"),
-          embedding: [0.1, 0.2, 0.3],
-          updatedAt: isoDateString(now),
-        },
-      ],
+      source: {
+        notes: [makeNoteMetadata("current")],
+        // A compatible embedding that is newer than the note's updatedAt.
+        embeddings: [
+          {
+            id: memoryId("current"),
+            model: embeddingModelId("test-model"),
+            embedding: [0.1, 0.2, 0.3],
+            updatedAt: isoDateString(now),
+          },
+        ],
+      },
     });
 
     expect(result.rebuilt).toBe(0);

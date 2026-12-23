@@ -10,6 +10,7 @@ import type { ServerContext } from "../server-context.js";
 import type { ProjectRef } from "../structured-content.js";
 import type { MnemonicVaultAttachmentConfig } from "../vault.js";
 import { invalidateActiveProjectCache } from "../cache.js";
+import type { ReportProgress } from "./progress.js";
 import { checkBranchChange } from "../branch-tracker.js";
 import { backfillEmbeddingsAfterSync, removeStaleEmbeddings } from "./embed.js";
 import { expandHomePath } from "../paths.js";
@@ -79,11 +80,16 @@ export function describeProject(project: Awaited<ReturnType<typeof resolveProjec
   return project ? `project '${project.name}' (${project.id})` : "global";
 }
 
-export async function ensureBranchSynced(ctx: ServerContext, cwd?: string): Promise<boolean> {
+export async function ensureBranchSynced(
+  ctx: ServerContext,
+  cwd?: string,
+  report?: ReportProgress,
+): Promise<boolean> {
   if (!cwd) return false;
 
   const previousBranch = await checkBranchChange(cwd);
   if (!previousBranch) return false;
+  await report?.("Branch changed: syncing vaults");
 
   console.error(`[branch] Detected branch change from '${previousBranch}' — auto-syncing`);
 
@@ -103,6 +109,7 @@ export async function ensureBranchSynced(ctx: ServerContext, cwd?: string): Prom
         "main vault",
         [],
         true,
+        report,
       );
       console.error(
         `[branch] Main vault embedded ${backfill.embedded} notes${
@@ -122,6 +129,7 @@ export async function ensureBranchSynced(ctx: ServerContext, cwd?: string): Prom
             "project vault",
             [],
             true,
+            report,
           );
           console.error(
             `[branch] Project vault embedded ${backfill.embedded} notes${

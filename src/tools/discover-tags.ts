@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import { NOTE_LIFECYCLES, type NoteLifecycle } from "../storage.js";
 import { DiscoverTagsResultSchema, type DiscoverTagsResult } from "../structured-content.js";
@@ -65,19 +66,11 @@ export function registerDiscoverTagsTool(server: McpServer, ctx: ServerContext):
       }),
       outputSchema: DiscoverTagsResultSchema,
     },
-    async ({
-      cwd,
-      mode,
-      title,
-      content,
-      query,
-      candidateTags,
-      lifecycle,
-      scope,
-      storedIn,
-      limit,
-    }) => {
-      await ensureBranchSynced(ctx, cwd);
+    async (
+      { cwd, mode, title, content, query, candidateTags, lifecycle, scope, storedIn, limit },
+      requestCtx,
+    ) => {
+      await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
       const startTime = Date.now();
 
       const { project, entries } = await collectVisibleNotes(ctx, cwd, scope, undefined, storedIn);

@@ -1,5 +1,6 @@
 import { simpleGit } from "simple-git";
 import path from "path";
+import { batchProgress, type ReportProgress } from "./helpers/progress.js";
 import { xxh128 } from "./hashing.js";
 import { expandHomePath } from "./paths.js";
 import { getExtractor } from "./document-extractor.js";
@@ -170,8 +171,9 @@ export async function embedGenerationChunks(
   attachmentId: string,
   storage: ChunkEmbeddingStorage,
   lastModByPath: Map<string, string>,
-  maxEmbeddingWork: number = DOCUMENT_SOURCE_LIMITS.maxEmbeddingWork,
+  options: { maxEmbeddingWork?: number; report?: ReportProgress; progressLabel?: string } = {},
 ): Promise<void> {
+  const { maxEmbeddingWork = DOCUMENT_SOURCE_LIMITS.maxEmbeddingWork, report } = options;
   const toEmbed: ChunkEmbeddingWorkItem[] = [];
 
   // Read existing on-disk embeddings and compute each chunk's content hash
@@ -232,6 +234,11 @@ export async function embedGenerationChunks(
   const capped = toEmbed.slice(0, maxEmbeddingWork);
 
   const embeddingFailures: Array<{ chunkId: string; reason: string }> = [];
+  const tick = await batchProgress(
+    report,
+    options.progressLabel ?? "Embedding document chunks",
+    capped.length,
+  );
   let index = 0;
 
   const workerCount = Math.min(ctx.config.reindexEmbedConcurrency, Math.max(capped.length, 1));
@@ -253,6 +260,7 @@ export async function embedGenerationChunks(
         await storage.write(record);
         gen.chunkEmbeddings.set(item.chunk.chunkId, record);
       });
+      await tick?.();
       if (!embedResult.ok) {
         embeddingFailures.push({
           chunkId: item.chunk.chunkId,
@@ -306,7 +314,10 @@ export async function syncDocumentSource(
   ctx: ServerContext,
   docSourceBase: string | undefined,
   projectId: string,
+  report?: ReportProgress,
 ): Promise<DocumentSyncResult> {
+  const progressPrefix = `doc-source:${config.projectSlug}`;
+  await report?.(`${progressPrefix}: fetching`);
   const resolvedLocalPath = path.resolve(expandHomePath(config.localPath));
 
   // Fetch the remote commit
@@ -415,6 +426,11 @@ export async function syncDocumentSource(
         return true;
       });
 
+      const tick = await batchProgress(
+        report,
+        `${progressPrefix}: reading files`,
+        matchedFiles.length,
+      );
       let hasFailure = false;
       let firstError: unknown;
       const readResults = await mapWithConcurrency<
@@ -434,6 +450,7 @@ export async function syncDocumentSource(
           }
           return null;
         }
+        await tick?.();
         return readResult.value;
       });
       if (hasFailure) throw firstError;
@@ -460,6 +477,7 @@ export async function syncDocumentSource(
     const files = enumerateResult.value;
 
     // Build the generation (returns a complete, unpublished generation).
+    await report?.(`${progressPrefix}: chunking`);
     const generation = buildGenerationFromFiles(
       config.attachmentId,
       files,
@@ -504,6 +522,7 @@ export async function syncDocumentSource(
           config.attachmentId,
           chunkStorage,
           lastModByPath,
+          { report, progressLabel: `${progressPrefix}: embedding chunks` },
         );
         // Only pay for rename-cleanup when the on-disk naming scheme actually
         // changed (previous manifest's schema version differs from this one);

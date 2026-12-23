@@ -2,6 +2,7 @@ import { z } from "zod";
 import { performance } from "perf_hooks";
 import path from "path";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import type { Vault } from "../vault.js";
 import type { Note, NoteMetadata, NoteLifecycle, RelationshipType } from "../storage.js";
@@ -195,21 +196,13 @@ export function registerRecallTool(server: McpServer, ctx: ServerContext): void 
       }),
       outputSchema: RecallResultSchema,
     },
-    async ({
-      query,
-      cwd,
-      limit,
-      minSimilarity,
-      mode,
-      verbose,
-      evidence,
-      detail,
-      tags,
-      scope,
-      lifecycle,
-    }) => {
+    async (
+      { query, cwd, limit, minSimilarity, mode, verbose, evidence, detail, tags, scope, lifecycle },
+      requestCtx,
+    ) => {
       const t0Recall = performance.now();
-      await ensureBranchSynced(ctx, cwd);
+      const report = requestProgress(requestCtx);
+      await ensureBranchSynced(ctx, cwd, report);
 
       const project = await resolveProject(ctx, cwd);
       // Derived default scope: when the caller omitted scope and a project was
@@ -368,8 +361,12 @@ export function registerRecallTool(server: McpServer, ctx: ServerContext): void 
             ? await getOrBuildVaultEmbeddings(project.id, vault)
             : undefined;
           const result = await embedMissingNotes(ctx, vault.storage, undefined, false, {
-            notes: notes ?? undefined,
-            embeddings: embeddings ?? undefined,
+            source: {
+              notes: notes ?? undefined,
+              embeddings: embeddings ?? undefined,
+            },
+            report,
+            progressLabel: `Embedding notes in ${storageLabel(vault)}`,
           }).catch(() => {
             /* best-effort: don't block recall if Ollama is down */
             return null;

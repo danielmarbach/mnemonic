@@ -172,6 +172,8 @@ docker pull danielmarbach/mnemonic-mcp:1.1.0
 
 ## MCP client config
 
+Clients that send `_meta.progressToken` receive `notifications/progress` during sync, embedding backfills, and document indexing. Other clients receive just the usual tool result.
+
 ### Claude Desktop / Cursor (native)
 
 ```json
@@ -595,7 +597,7 @@ Imported notes are written to the main vault with `lifecycle: permanent` and `sc
 | `set_attachment_enabled`    | Enable or disable an attached repository; requires `projectSlug` and `enabled`                                                                      |
 | `set_project_identity`      | Save which git remote defines project identity                                                                                                      |
 | `set_project_memory_policy` | Save project policy defaults (scope, consolidation mode, protected-branch behavior/patterns, `maxAttachmentsPerProject`); `clear` removes fields    |
-| `sync`                      | Git sync + embedding backfill + attached repo reconciliation; indexes document-source attachments from a pinned git revision; `force: true` rebuilds all embeddings                                                 |
+| `sync`                      | Git sync + embedding backfill + attached repo reconciliation; indexes document-source attachments from a pinned git revision; `force: true` rebuilds all embeddings; reports progress when requested               |
 | `unrelate`                  | Remove relationship between notes                                                                                                                   |
 | `update`                    | Update note content/title/tags/lifecycle; re-embeds when content changes                                                                            |
 | `where_is_memory`           | Show note's project association and storage location                                                                                                |

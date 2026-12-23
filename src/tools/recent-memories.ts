@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import { RecentResultSchema, type RecentResult } from "../structured-content.js";
 import {
@@ -53,8 +54,11 @@ export function registerRecentMemoriesTool(server: McpServer, ctx: ServerContext
       }),
       outputSchema: RecentResultSchema,
     },
-    async ({ cwd, scope, storedIn, limit, includePreview, includeStorage, lifecycle }) => {
-      await ensureBranchSynced(ctx, cwd);
+    async (
+      { cwd, scope, storedIn, limit, includePreview, includeStorage, lifecycle },
+      requestCtx,
+    ) => {
+      await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
 
       const { project, entries } = await collectVisibleNotes(ctx, cwd, scope, undefined, storedIn);
       let filteredEntries = entries;

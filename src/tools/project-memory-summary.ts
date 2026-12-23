@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import { performance } from "perf_hooks";
 
@@ -211,16 +212,19 @@ export function registerProjectMemorySummaryTool(server: McpServer, ctx: ServerC
       }),
       outputSchema: ProjectSummaryResultSchema,
     },
-    async ({
-      cwd,
-      maxPerTheme,
-      recentLimit,
-      anchorLimit: _anchorLimit,
-      includeRelatedGlobal,
-      relatedGlobalLimit,
-    }) => {
+    async (
+      {
+        cwd,
+        maxPerTheme,
+        recentLimit,
+        anchorLimit: _anchorLimit,
+        includeRelatedGlobal,
+        relatedGlobalLimit,
+      },
+      requestCtx,
+    ) => {
       const t0Summary = performance.now();
-      await ensureBranchSynced(ctx, cwd);
+      await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
 
       // Pre-resolve project so we can pass its id to collectVisibleNotes for session caching
       const preProject = await resolveProject(ctx, cwd);

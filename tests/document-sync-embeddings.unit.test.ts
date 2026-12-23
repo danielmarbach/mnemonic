@@ -220,7 +220,9 @@ describe("embedGenerationChunks", () => {
     ]);
     expect(gen.chunks.size).toBe(3);
 
-    await embedGenerationChunks(gen, makeContext(), "att-1", storage, new Map(), 1);
+    await embedGenerationChunks(gen, makeContext(), "att-1", storage, new Map(), {
+      maxEmbeddingWork: 1,
+    });
 
     expect(embedMock).toHaveBeenCalledTimes(1);
     expect(gen.chunkEmbeddings.size).toBe(1);
@@ -263,7 +265,9 @@ describe("embedGenerationChunks", () => {
     );
     await storage.init();
 
-    await embedGenerationChunks(gen, makeContext(), "att-1", storage, new Map(), 1);
+    await embedGenerationChunks(gen, makeContext(), "att-1", storage, new Map(), {
+      maxEmbeddingWork: 1,
+    });
 
     expect(embedMock).toHaveBeenCalledTimes(1);
     expect(gen.chunkEmbeddings.size).toBe(1);

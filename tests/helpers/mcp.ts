@@ -448,7 +448,12 @@ export async function callLocalMcpPrompt(vaultDir: string, promptName: string): 
 
 export async function createPersistentMcpSession(
   vaultDir: string,
-  options?: { ollamaUrl?: string; disableGit?: boolean; env?: Record<string, string> },
+  options?: {
+    ollamaUrl?: string;
+    disableGit?: boolean;
+    env?: Record<string, string>;
+    onProgress?: (params: Record<string, unknown>) => void;
+  },
 ): Promise<{
   callMethod: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
   callTool: (
@@ -488,10 +493,17 @@ export async function createPersistentMcpSession(
       if (!line.trim()) continue;
       const message = JSON.parse(line) as {
         id?: number;
+        method?: string;
+        params?: Record<string, unknown>;
         result?: Record<string, unknown>;
         error?: { code?: number; message?: string };
       };
-      if (message.id === undefined) continue;
+      if (message.id === undefined) {
+        if (message.method === "notifications/progress" && message.params) {
+          options?.onProgress?.(message.params);
+        }
+        continue;
+      }
       const waiter = pending.get(message.id);
       if (!waiter) continue;
       pending.delete(message.id);

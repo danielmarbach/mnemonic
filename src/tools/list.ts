@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { requestProgress } from "../helpers/progress.js";
 import type { ServerContext } from "../server-context.js";
 import { ListResultSchema, type ListResult, type ProjectRef } from "../structured-content.js";
 import type { Note, NoteLifecycle } from "../storage.js";
@@ -108,19 +109,22 @@ export function registerListTool(server: McpServer, ctx: ServerContext): void {
       }),
       outputSchema: ListResultSchema,
     },
-    async ({
-      cwd,
-      scope,
-      storedIn,
-      tags,
-      includeRelations,
-      includePreview,
-      includeStorage,
-      includeUpdated,
-      limit,
-      cursor,
-    }) => {
-      await ensureBranchSynced(ctx, cwd);
+    async (
+      {
+        cwd,
+        scope,
+        storedIn,
+        tags,
+        includeRelations,
+        includePreview,
+        includeStorage,
+        includeUpdated,
+        limit,
+        cursor,
+      },
+      requestCtx,
+    ) => {
+      await ensureBranchSynced(ctx, cwd, requestProgress(requestCtx));
 
       const offset = cursor === undefined ? 0 : decodeCursor(cursor);
       if (offset === undefined) {
