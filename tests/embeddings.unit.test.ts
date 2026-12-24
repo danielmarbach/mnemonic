@@ -37,13 +37,14 @@ afterEach(async () => {
 });
 
 async function startOpenAICompatibleServer(options: {
+  expectedPath?: string;
   expectedAuth?: string;
   expectedModel: string;
   expectedDimensions?: number;
   embedding?: number[];
 }): Promise<{ url: string }> {
   const server = http.createServer((req, res) => {
-    if (req.method !== "POST" || req.url !== "/v1/embeddings") {
+    if (req.method !== "POST" || req.url !== (options.expectedPath ?? "/v1/embeddings")) {
       res.writeHead(404).end();
       return;
     }
@@ -575,6 +576,43 @@ describe("OpenAI-compatible embedding provider", () => {
 
     expect(result.embedding).toEqual([0.2, 0.4, 0.6]);
     expect(result.identity.provider).toBe("openai");
+  });
+
+  it.each([
+    ["", "/v1/embeddings"],
+    ["/", "/v1/embeddings"],
+    ["/v1", "/v1/embeddings"],
+    ["/v1/", "/v1/embeddings"],
+    ["/v1/embeddings", "/v1/embeddings"],
+    ["/gateway", "/gateway/v1/embeddings"],
+    ["/gateway/", "/gateway/v1/embeddings"],
+    ["/gateway/v1", "/gateway/v1/embeddings"],
+    ["/gateway/v1/", "/gateway/v1/embeddings"],
+    ["/team/gateway-v1", "/team/gateway-v1/v1/embeddings"],
+    ["/gateway?ignored=1", "/gateway/v1/embeddings"],
+  ])("resolves base URL path '%s' to '%s'", async (basePath, expectedPath) => {
+    const server = await startOpenAICompatibleServer({
+      expectedPath,
+      expectedModel: "local-model",
+    });
+    const configs = [
+      resolveEmbeddingProviderConfig({
+        EMBED_PROVIDER: "openai-compatible",
+        EMBED_BASE_URL: server.url + basePath,
+        EMBED_MODEL: "local-model",
+      }),
+      resolveEmbeddingProviderConfig({
+        EMBED_PROVIDER: "openai",
+        OPENAI_BASE_URL: server.url + basePath,
+        OPENAI_API_KEY: "secret",
+        EMBED_MODEL: "local-model",
+      }),
+    ];
+
+    for (const config of configs) {
+      const result = await createEmbeddingProvider(config).embed("hello");
+      expect(result.embedding).toEqual([0.2, 0.4, 0.6]);
+    }
   });
 
   it("does not include API keys in provider error messages", async () => {

@@ -333,6 +333,19 @@ class OllamaEmbeddingProvider implements EmbeddingProvider {
   }
 }
 
+/**
+ * Keeps the base URL's path, so a provider behind a gateway path is reachable. A trailing `/v1`
+ * (the OpenAI SDK convention) or `/v1/embeddings` is accepted and not repeated.
+ */
+function openAIEmbeddingsUrl(baseUrl: string): URL {
+  const url = new URL(baseUrl);
+  const prefix = url.pathname.replace(/\/+$/, "").replace(/\/v1(\/embeddings)?$/, "");
+  url.pathname = `${prefix}/v1/embeddings`;
+  url.search = "";
+  url.hash = "";
+  return url;
+}
+
 class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
   readonly identity: EmbeddingIdentity;
 
@@ -352,7 +365,7 @@ class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
   }
 
   private async request(text: string, signal: AbortSignal): Promise<EmbeddingResult> {
-    const endpoint = new URL("/v1/embeddings", this.config.baseUrl);
+    const endpoint = openAIEmbeddingsUrl(this.config.baseUrl);
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (this.config.apiKey) {
       headers["Authorization"] = "Bearer " + this.config.apiKey;
