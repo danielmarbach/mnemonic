@@ -4,6 +4,12 @@ All notable changes to `mnemonic` will be documented in this file.
 
 The format is loosely based on Keep a Changelog and uses semver-style version headings.
 
+## [Unreleased]
+
+### Fixed
+
+- `EMBED_BASE_URL` and `OPENAI_BASE_URL` keep their path, so `https://gateway.example/team` now calls `https://gateway.example/team/v1/embeddings` instead of `https://gateway.example/v1/embeddings`. Base URLs without a path, or ending in `/v1`, work as before. If your base URL has another path that was ignored until now, remove it or make sure the endpoint is served there.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added
